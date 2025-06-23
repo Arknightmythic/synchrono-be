@@ -806,7 +806,7 @@ async def process_and_grade_data_enhanced(file_path: Path, metadata_id: int, ins
             metadata_id=metadata_id,
             grade=grading_result['grade'],
             total_records=grading_result['total_records'],
-            status_grading="COMPLETED"
+            status_grading="completed"
         )
         
         # Prepare final dataframe for insertion (remove helper columns)

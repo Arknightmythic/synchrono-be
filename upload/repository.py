@@ -238,7 +238,7 @@ def create_enhanced_comprehensive_date_parser():
     return udf(parse_date_enhanced, StringType())
 
 
-async def update_metadata_grading(metadata_id: int, grade: str, total_records: int, status_grading: str = "COMPLETED"):
+async def update_metadata_grading(metadata_id: int, grade: str, total_records: int, status_grading: str = "completed"):
     """Update metadata with grading results"""
     query = update(metadata_table).where(
         metadata_table.c.id == metadata_id
