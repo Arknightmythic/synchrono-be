@@ -3,7 +3,6 @@ from typing import List, Dict, Any, Optional
 from util.database import database
 from .model import metadata_table, institution_table 
 from datetime import date, datetime
-import os
 import re
 from pyspark.sql.types import StringType, DateType
 
