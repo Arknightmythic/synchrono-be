@@ -2,18 +2,242 @@ from sqlalchemy import select, insert, update
 from typing import List, Dict, Any, Optional
 from util.database import database
 from .model import metadata_table, institution_table 
-from datetime import datetime
+from datetime import date, datetime
+import os
+import re
+from pyspark.sql.types import StringType, DateType
+
 
 async def insert_metadata(institution_name: str, file_name: str) -> int:
     """Insert metadata and return the inserted ID"""
     query = insert(metadata_table).values(
         institution_name=institution_name,
         file_name=file_name,
-        status_proses="PROCESSING"
     ).returning(metadata_table.c.id)
     
     result = await database.fetch_one(query)
     return result["id"]
+
+
+async def get_all_metadata() -> list:
+    """Select all metadata records"""
+    query = select(metadata_table)
+    
+    result = await database.fetch_all(query)
+    return result
+
+
+
+def create_enhanced_comprehensive_date_parser():
+    """
+    Create an enhanced comprehensive date parsing UDF that handles multiple date formats
+    with proper validation and error handling
+    """
+    
+    def parse_date_enhanced(date_str):
+        """
+        Enhanced date parsing with comprehensive format support and validation
+        """
+        if date_str is None or str(date_str).strip() == '':
+            return None
+            
+        original_date_str = str(date_str).strip()
+        
+        # Month name mappings
+        month_names = {
+            'jan': 1, 'january': 1,
+            'feb': 2, 'february': 2, 
+            'mar': 3, 'march': 3,
+            'apr': 4, 'april': 4,
+            'may': 5,
+            'jun': 6, 'june': 6,
+            'jul': 7, 'july': 7,
+            'aug': 8, 'august': 8,
+            'sep': 9, 'september': 9,
+            'oct': 10, 'october': 10,
+            'nov': 11, 'november': 11,
+            'dec': 12, 'december': 12
+        }
+        
+        def is_valid_date(year, month, day):
+            """Check if the date components form a valid date"""
+            try:
+                year, month, day = int(year), int(month), int(day)
+                if year < 1900 or year > 2100:
+                    return False
+                if month < 1 or month > 12:
+                    return False
+                if day < 1 or day > 31:
+                    return False
+                # Try to create the date to check validity
+                date(year, month, day)
+                return True
+            except (ValueError, TypeError):
+                return False
+        
+        def format_date(year, month, day):
+            """Format date components into YYYY-MM-DD string"""
+            try:
+                year, month, day = int(year), int(month), int(day)
+                return f"{year:04d}-{month:02d}-{day:02d}"
+            except (ValueError, TypeError):
+                return None
+        
+        def handle_two_digit_year(year_str):
+            """Convert 2-digit year to 4-digit year"""
+            try:
+                year = int(year_str)
+                if year <= 30:  # 00-30 -> 2000-2030
+                    return 2000 + year
+                else:  # 31-99 -> 1931-1999
+                    return 1900 + year
+            except ValueError:
+                return None
+        
+        try:
+            # Clean and normalize separators
+            date_str = original_date_str.replace('/', '-').replace('.', '-')
+            # Handle multiple spaces or mixed separators
+            date_str = re.sub(r'[\s\-/\.]+', '-', date_str)
+            # Remove extra dashes
+            date_str = re.sub(r'-+', '-', date_str).strip('-')
+            
+            # Pattern 1: YYYY-MM-DD (ISO format)
+            if re.match(r'^\d{4}-\d{1,2}-\d{1,2}$', date_str):
+                parts = date_str.split('-')
+                year, month, day = parts[0], parts[1], parts[2]
+                if is_valid_date(year, month, day):
+                    return format_date(year, month, day)
+            
+            # Pattern 2: DD-MM-YYYY or DD-MM-YY
+            dd_mm_yyyy_pattern = re.match(r'^(\d{1,2})-(\d{1,2})-(\d{2,4})$', date_str)
+            if dd_mm_yyyy_pattern:
+                day, month, year = dd_mm_yyyy_pattern.groups()
+                
+                # Handle 2-digit years
+                if len(year) == 2:
+                    year = str(handle_two_digit_year(year))
+                
+                # Validate as DD-MM-YYYY first
+                if is_valid_date(year, month, day):
+                    return format_date(year, month, day)
+                
+                # If invalid, try MM-DD-YYYY (swap day and month)
+                if is_valid_date(year, day, month):
+                    return format_date(year, day, month)
+            
+            # Pattern 3: MM-DD-YYYY (US format) - only if day > 12
+            mm_dd_yyyy_pattern = re.match(r'^(\d{1,2})-(\d{1,2})-(\d{4})$', date_str)
+            if mm_dd_yyyy_pattern:
+                first, second, year = mm_dd_yyyy_pattern.groups()
+                
+                # If first number > 12, it must be day, so format is DD-MM-YYYY
+                if int(first) > 12:
+                    day, month = first, second
+                    if is_valid_date(year, month, day):
+                        return format_date(year, month, day)
+                
+                # If second number > 12, it must be day, so format is MM-DD-YYYY
+                elif int(second) > 12:
+                    month, day = first, second
+                    if is_valid_date(year, month, day):
+                        return format_date(year, month, day)
+                
+                # If both <= 12, try DD-MM-YYYY first (European format preference)
+                else:
+                    # Try DD-MM-YYYY
+                    if is_valid_date(year, second, first):
+                        return format_date(year, second, first)
+                    # Try MM-DD-YYYY
+                    elif is_valid_date(year, first, second):
+                        return format_date(year, first, second)
+            
+            # Pattern 4: DD-MMM-YYYY or DD-Month-YYYY
+            month_pattern = re.match(r'^(\d{1,2})-([a-zA-Z]+)-(\d{2,4})$', date_str)
+            if month_pattern:
+                day, month_name, year = month_pattern.groups()
+                
+                # Handle 2-digit years
+                if len(year) == 2:
+                    year = str(handle_two_digit_year(year))
+                
+                # Convert month name to number
+                month_name_lower = month_name.lower()
+                month = month_names.get(month_name_lower)
+                
+                if month and is_valid_date(year, month, day):
+                    return format_date(year, month, day)
+            
+            # Pattern 5: DD Month YYYY (with spaces, like "15 July 1967")
+            space_pattern = re.match(r'^(\d{1,2})-([a-zA-Z]+)-(\d{4})$', date_str)
+            if space_pattern:
+                day, month_name, year = space_pattern.groups()
+                month_name_lower = month_name.lower()
+                month = month_names.get(month_name_lower)
+                
+                if month and is_valid_date(year, month, day):
+                    return format_date(year, month, day)
+            
+            # Pattern 6: YYYY only
+            if re.match(r'^\d{4}$', date_str):
+                year = date_str
+                if is_valid_date(year, 1, 1):
+                    return format_date(year, 1, 1)
+            
+            # Pattern 7: Handle special cases with mixed formats
+            # Try to extract numbers and month names separately
+            numbers = re.findall(r'\d+', original_date_str)
+            month_matches = re.findall(r'[a-zA-Z]+', original_date_str)
+            
+            if len(numbers) >= 2 and len(month_matches) == 1:
+                # Format: DD Month YYYY or Month DD YYYY
+                month_name = month_matches[0].lower()
+                month = month_names.get(month_name)
+                
+                if month and len(numbers) >= 2:
+                    # Try different combinations
+                    for i in range(len(numbers)):
+                        for j in range(len(numbers)):
+                            if i != j:
+                                day_candidate = numbers[i]
+                                year_candidate = numbers[j]
+                                
+                                # Handle 2-digit years
+                                if len(year_candidate) == 2:
+                                    year_candidate = str(handle_two_digit_year(year_candidate))
+                                
+                                if is_valid_date(year_candidate, month, day_candidate):
+                                    return format_date(year_candidate, month, day_candidate)
+            
+            # Pattern 8: All numeric with various separators (fallback)
+            if len(numbers) == 3:
+                # Try different combinations
+                combinations = [
+                    (numbers[2], numbers[1], numbers[0]),  # DD-MM-YYYY
+                    (numbers[2], numbers[0], numbers[1]),  # MM-DD-YYYY
+                    (numbers[0], numbers[1], numbers[2]),  # YYYY-MM-DD
+                ]
+                
+                for year_candidate, month_candidate, day_candidate in combinations:
+                    # Handle 2-digit years
+                    if len(year_candidate) == 2:
+                        year_candidate = str(handle_two_digit_year(year_candidate))
+                    
+                    if is_valid_date(year_candidate, month_candidate, day_candidate):
+                        return format_date(year_candidate, month_candidate, day_candidate)
+            
+            # If all else fails, return None
+            return None
+            
+        except Exception as e:
+            # Log the error for debugging but don't crash
+            print(f"Error parsing date '{original_date_str}': {str(e)}")
+            return None
+    
+    # Register as UDF
+    from pyspark.sql.functions import udf
+    return udf(parse_date_enhanced, StringType())
+
 
 async def update_metadata_grading(metadata_id: int, grade: str, total_records: int, status_grading: str = "COMPLETED"):
     """Update metadata with grading results"""
@@ -23,13 +247,180 @@ async def update_metadata_grading(metadata_id: int, grade: str, total_records: i
         grade=grade,
         total_records=total_records,
         status_grading=status_grading,
-        status_proses="COMPLETED"
     )
     
     await database.execute(query)
 
-async def insert_institution_batch(rows_data: List[Dict[str, Any]], metadata_id: int, institution_name: str) -> int:
-    """Batch insert institution data using SQLAlchemy models"""
+def insert_institution_bulk_spark(spark_df, metadata_id: int, institution_name: str, db_config: dict) -> int:
+    """
+    Improved bulk insert with comprehensive date parsing
+    """
+    from pyspark.sql import functions as F
+    from pyspark.sql.types import IntegerType, StringType, DateType
+    
+    # Create comprehensive date parser UDF
+    parse_date_udf = create_enhanced_comprehensive_date_parser()
+    
+    # Create UDFs for data normalization
+    def normalize_gender_udf(gender_value):
+        if gender_value is None:
+            return None
+        gender_str = str(gender_value).strip().upper()
+        if gender_str in ['L', 'LAKI-LAKI', 'MALE', '1', 'LAKI', 'M']:
+            return 'L'
+        elif gender_str in ['P', 'PEREMPUAN', 'FEMALE', '2', 'WANITA', 'F']:
+            return 'P'
+        return gender_str if gender_str else None
+    
+    def normalize_status_udf(status_value):
+        if status_value is None:
+            return None
+        status_str = str(status_value).strip().upper()
+        if status_str in ['HIDUP', 'ALIVE', '1', 'LIVING']:
+            return 'HIDUP'
+        elif status_str in ['MATI', 'MENINGGAL', 'DEAD', '0', 'DECEASED']:
+            return 'MENINGGAL'
+        return status_str if status_str else None
+    
+    # Register UDFs
+    from pyspark.sql.functions import udf
+    normalize_gender = udf(normalize_gender_udf, StringType())
+    normalize_status = udf(normalize_status_udf, StringType())
+    
+    # Transform the DataFrame to match institution table schema
+    transformed_df = spark_df
+    
+    # Add constant columns
+    transformed_df = transformed_df.withColumn("nama_institusi", F.lit(institution_name))
+    transformed_df = transformed_df.withColumn("metadata_id", F.lit(metadata_id))
+    transformed_df = transformed_df.withColumn("status_code", F.lit("INSERTED"))
+    transformed_df = transformed_df.withColumn("status_type", F.lit("NEW"))
+    transformed_df = transformed_df.withColumn("inserted_date", F.current_timestamp())
+    transformed_df = transformed_df.withColumn("last_update", F.current_timestamp())
+    
+    # Map and clean columns based on available columns in source data
+    available_columns = spark_df.columns
+    
+    # Handle NIK
+    if 'nik' in available_columns:
+        transformed_df = transformed_df.withColumn("nik", F.col("nik").cast(StringType()))
+    else:
+        transformed_df = transformed_df.withColumn("nik", F.lit(None).cast(StringType()))
+    
+    # Handle nama_lengkap (try 'nama' first, then 'nama_lengkap')
+    if 'nama' in available_columns:
+        transformed_df = transformed_df.withColumn("nama_lengkap", F.col("nama").cast(StringType()))
+    elif 'nama_lengkap' in available_columns:
+        transformed_df = transformed_df.withColumn("nama_lengkap", F.col("nama_lengkap").cast(StringType()))
+    else:
+        transformed_df = transformed_df.withColumn("nama_lengkap", F.lit(None).cast(StringType()))
+    
+    # Handle other columns with proper mapping and improved date parsing
+    column_mapping = {
+        'tempat_lahir': 'tempat_lahir',
+        'tanggal_lahir': 'tanggal_lahir', 
+        'jenis_kelamin': 'jenis_kelamin',
+        'nama_ibu': 'nama_ibu',
+        'provinsi': 'provinsi',
+        'kabupaten': 'kabupaten',
+        'kecamatan': 'kecamatan',
+        'kelurahan': 'kelurahan',
+        'status_hidup': 'status_kematian',
+        'status_kematian': 'status_kematian'
+    }
+
+    for source_col, target_col in column_mapping.items():
+        if source_col in available_columns:
+            if target_col == 'tanggal_lahir':
+                # Use comprehensive date parsing
+                transformed_df = transformed_df.withColumn(
+                    target_col + "_parsed", 
+                    parse_date_udf(F.col(source_col).cast(StringType()))
+                )
+                
+                # Convert the parsed string to date
+                transformed_df = transformed_df.withColumn(
+                    target_col,
+                    F.when(
+                        F.col(target_col + "_parsed").isNotNull(),
+                        F.to_date(F.col(target_col + "_parsed"), 'yyyy-MM-dd')
+                    ).otherwise(F.lit(None).cast(DateType()))
+                )
+                
+                # Drop temporary column
+                transformed_df = transformed_df.drop(target_col + "_parsed")
+                
+            elif target_col == 'jenis_kelamin':
+                # Normalize gender
+                transformed_df = transformed_df.withColumn(
+                    target_col, 
+                    normalize_gender(F.col(source_col))
+                )
+            elif target_col == 'status_kematian':
+                # Normalize status
+                transformed_df = transformed_df.withColumn(
+                    target_col, 
+                    normalize_status(F.col(source_col))
+                )
+            else:
+                # Regular string columns
+                transformed_df = transformed_df.withColumn(
+                    target_col, 
+                    F.col(source_col).cast(StringType())
+                )
+        else:
+            # Add missing columns with null values
+            if target_col == 'tanggal_lahir':
+                transformed_df = transformed_df.withColumn(target_col, F.lit(None).cast(DateType()))
+            else:
+                transformed_df = transformed_df.withColumn(target_col, F.lit(None).cast(StringType()))
+    
+    # Add missing columns with appropriate types
+    if 'match_score' not in transformed_df.columns:
+        transformed_df = transformed_df.withColumn('match_score', F.lit(None).cast("decimal(5,2)"))
+    
+    # Select only the required columns in the correct order
+    required_columns = [
+        'nama_institusi', 'nik', 'nama_lengkap', 'tempat_lahir', 'tanggal_lahir',
+        'jenis_kelamin', 'nama_ibu', 'status_kematian', 'provinsi', 'kabupaten',
+        'kecamatan', 'kelurahan', 'match_score', 'status_code', 'status_type',
+        'inserted_date', 'last_update', 'metadata_id'
+    ]
+    
+    final_df = transformed_df.select(*required_columns)
+    
+    # Debug: Show some sample data to verify date parsing
+    print("Sample of parsed data:")
+    final_df.select("tanggal_lahir").show(10, truncate=False)
+    
+    # Get record count before insertion
+    record_count = final_df.count()
+    
+    # JDBC connection properties
+    jdbc_properties = {
+        "user": db_config["username"],
+        "password": db_config["password"],
+        "driver": "org.postgresql.Driver",
+        "batchsize": "10000",
+        "isolationLevel": "READ_COMMITTED"
+    }
+    
+    # Write to database using JDBC
+    final_df.write \
+        .mode("append") \
+        .option("numPartitions", "4") \
+        .jdbc(
+            url=db_config["jdbc_url"],
+            table="institution",
+            properties=jdbc_properties
+        )
+    
+    print(f"Successfully inserted {record_count} records using PySpark JDBC")
+    return record_count
+
+
+async def insert_institution_batch_traditional(rows_data: List[Dict[str, Any]], metadata_id: int, institution_name: str) -> int:
+    """Traditional batch insert as fallback when JDBC fails"""
     if not rows_data:
         return 0
 
@@ -59,7 +450,7 @@ async def insert_institution_batch(rows_data: List[Dict[str, Any]], metadata_id:
                 'nik': _get_mapped_value(row, 'nik', column_mapping),
                 'nama_lengkap': _get_mapped_value(row, 'nama', column_mapping) or _get_mapped_value(row, 'nama_lengkap', column_mapping),
                 'tempat_lahir': _get_mapped_value(row, 'tempat_lahir', column_mapping),
-                'tanggal_lahir': _format_date_for_db(_get_mapped_value(row, 'tanggal_lahir', column_mapping)),
+                'tanggal_lahir': _format_date_for_db_comprehensive(_get_mapped_value(row, 'tanggal_lahir', column_mapping)),
                 'jenis_kelamin': _normalize_gender(_get_mapped_value(row, 'jenis_kelamin', column_mapping)),
                 'nama_ibu': _get_mapped_value(row, 'nama_ibu', column_mapping),
                 'status_kematian': _normalize_status(_get_mapped_value(row, 'status_hidup', column_mapping) or _get_mapped_value(row, 'status_kematian', column_mapping)),
@@ -96,69 +487,7 @@ async def insert_institution_batch(rows_data: List[Dict[str, Any]], metadata_id:
                 continue
         return inserted_count
 
-async def insert_institution_row(row_data: Dict[str, Any], metadata_id: int, institution_name: str) -> int:
-    """Insert single institution row using SQLAlchemy model"""
-    column_mapping = {
-        'nama': 'nama_lengkap',
-        'nama_lengkap': 'nama_lengkap',
-        'tempat_lahir': 'tempat_lahir',
-        'tanggal_lahir': 'tanggal_lahir',
-        'jenis_kelamin': 'jenis_kelamin',
-        'nama_ibu': 'nama_ibu',
-        'nik': 'nik',
-        'provinsi': 'provinsi',
-        'kabupaten': 'kabupaten',
-        'kecamatan': 'kecamatan',
-        'kelurahan': 'kelurahan',
-        'status_hidup': 'status_kematian',
-        'status_kematian': 'status_kematian'
-    }
-
-    query = insert(institution_table).values(
-        nama_institusi=institution_name,
-        metadata_id=metadata_id,
-        nik=_get_mapped_value(row_data, 'nik', column_mapping),
-        nama_lengkap=_get_mapped_value(row_data, 'nama', column_mapping) or _get_mapped_value(row_data, 'nama_lengkap', column_mapping),
-        tempat_lahir=_get_mapped_value(row_data, 'tempat_lahir', column_mapping),
-        tanggal_lahir=_format_date_for_db(_get_mapped_value(row_data, 'tanggal_lahir', column_mapping)),
-        jenis_kelamin=_normalize_gender(_get_mapped_value(row_data, 'jenis_kelamin', column_mapping)),
-        nama_ibu=_get_mapped_value(row_data, 'nama_ibu', column_mapping),
-        status_kematian=_normalize_status(_get_mapped_value(row_data, 'status_hidup', column_mapping) or _get_mapped_value(row_data, 'status_kematian', column_mapping)),
-        provinsi=_get_mapped_value(row_data, 'provinsi', column_mapping),
-        kabupaten=_get_mapped_value(row_data, 'kabupaten', column_mapping),
-        kecamatan=_get_mapped_value(row_data, 'kecamatan', column_mapping),
-        kelurahan=_get_mapped_value(row_data, 'kelurahan', column_mapping),
-        status_code='INSERTED',
-        status_type='NEW'
-    ).returning(institution_table.c.id)
-
-    result = await database.fetch_one(query)
-    return result["id"]
-
-async def get_metadata_by_id(metadata_id: int) -> Optional[Dict[str, Any]]:
-    """Get metadata by ID"""
-    query = select(metadata_table).where(metadata_table.c.id == metadata_id)
-    result = await database.fetch_one(query)
-    return dict(result) if result else None
-
-async def get_institution_data_by_metadata(metadata_id: int, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
-    """Get institution data by metadata ID with pagination"""
-    query = select(institution_table).where(
-        institution_table.c.metadata_id == metadata_id
-    ).limit(limit).offset(offset)
-    
-    results = await database.fetch_all(query)
-    return [dict(row) for row in results]
-
-async def count_institution_data_by_metadata(metadata_id: int) -> int:
-    """Count institution records by metadata ID"""
-    from sqlalchemy import func
-    query = select(func.count(institution_table.c.id)).where(
-        institution_table.c.metadata_id == metadata_id
-    )
-    result = await database.fetch_one(query)
-    return result[0] if result else 0
-
+# Helper functions
 def _get_mapped_value(row_data: Dict[str, Any], excel_column: str, column_mapping: Dict[str, str]) -> Optional[Any]:
     """Get mapped value from row data with case-insensitive matching"""
     if excel_column in row_data:
@@ -172,20 +501,19 @@ def _get_mapped_value(row_data: Dict[str, Any], excel_column: str, column_mappin
 
     return None
 
-def _format_date_for_db(date_value: Any) -> Optional[Any]:
-    """Format date value for database storage - returns date object for Date columns"""
+def _format_date_for_db_comprehensive(date_value: Any) -> Optional[Any]:
+    """Comprehensive date formatting for database storage"""
     if date_value is None:
         return None
 
     from datetime import datetime, date
     import pandas as pd
+    import re
     
     try:
-        # Handle pandas Timestamp
         if hasattr(date_value, 'to_pydatetime'):
             return date_value.to_pydatetime().date()
         
-        # Handle pandas NaT (Not a Time)
         if pd.isna(date_value):
             return None
             
@@ -196,25 +524,45 @@ def _format_date_for_db(date_value: Any) -> Optional[Any]:
             return date_value.date()
 
         if isinstance(date_value, str):
-            date_str = date_value.strip()
+            date_str = str(date_value).strip()
             if not date_str:
                 return None
 
-            date_formats = ["%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d", "%m/%d/%Y"]
-            for fmt in date_formats:
+            # Month name mappings
+            month_names = {
+                'jan': 1, 'january': 1, 'feb': 2, 'february': 2, 'mar': 3, 'march': 3,
+                'apr': 4, 'april': 4, 'may': 5, 'jun': 6, 'june': 6,
+                'jul': 7, 'july': 7, 'aug': 8, 'august': 8, 'sep': 9, 'september': 9,
+                'oct': 10, 'october': 10, 'nov': 11, 'november': 11, 'dec': 12, 'december': 12
+            }
+
+            # Try comprehensive parsing
+            try:
+                # Handle various separators
+                date_str = re.sub(r'[/\s]+', '-', date_str)
+                date_str = re.sub(r'-+', '-', date_str)
+                
+                # Pattern matching and parsing logic (similar to UDF)
+                if re.match(r'^\d{4}-\d{1,2}-\d{1,2}$', date_str):
+                    return datetime.strptime(date_str, '%Y-%m-%d').date()
+                
+                # Add more patterns as needed...
+                
+                # Fallback to dateutil
                 try:
-                    parsed_date = datetime.strptime(date_str, fmt)
-                    return parsed_date.date()  # Return date object, not string
-                except ValueError:
-                    continue
+                    from dateutil import parser
+                    parsed_date = parser.parse(date_str, dayfirst=True)
+                    return parsed_date.date()
+                except:
+                    pass
+                    
+            except Exception:
+                pass
         
-        # Handle numeric values (Excel sometimes stores dates as numbers)
         if isinstance(date_value, (int, float)):
             try:
-                # Excel date serial number (days since 1900-01-01)
                 from datetime import date, timedelta
                 excel_epoch = date(1900, 1, 1)
-                # Excel has a bug where it thinks 1900 is a leap year, so subtract 2 days
                 return excel_epoch + timedelta(days=int(date_value) - 2)
             except (ValueError, OverflowError):
                 pass
@@ -223,7 +571,6 @@ def _format_date_for_db(date_value: Any) -> Optional[Any]:
     except Exception as e:
         print(f"Error formatting date {date_value}: {str(e)}")
         return None
-
 
 def _normalize_gender(gender_value: Any) -> Optional[str]:
     """Normalize gender values"""
@@ -252,3 +599,28 @@ def _normalize_status(status_value: Any) -> Optional[str]:
         return 'MENINGGAL'
 
     return status_str if status_str else None
+
+# Keep existing helper functions
+async def get_metadata_by_id(metadata_id: int) -> Optional[Dict[str, Any]]:
+    """Get metadata by ID"""
+    query = select(metadata_table).where(metadata_table.c.id == metadata_id)
+    result = await database.fetch_one(query)
+    return dict(result) if result else None
+
+async def get_institution_data_by_metadata(metadata_id: int, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
+    """Get institution data by metadata ID with pagination"""
+    query = select(institution_table).where(
+        institution_table.c.metadata_id == metadata_id
+    ).limit(limit).offset(offset)
+    
+    results = await database.fetch_all(query)
+    return [dict(row) for row in results]
+
+async def count_institution_data_by_metadata(metadata_id: int) -> int:
+    """Count institution records by metadata ID"""
+    from sqlalchemy import func
+    query = select(func.count(institution_table.c.id)).where(
+        institution_table.c.metadata_id == metadata_id
+    )
+    result = await database.fetch_one(query)
+    return result[0] if result else 0

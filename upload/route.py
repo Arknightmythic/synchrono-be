@@ -1,15 +1,15 @@
 from fastapi import APIRouter, Form, UploadFile, File, HTTPException
 from fastapi.responses import JSONResponse
-from upload.handler import list_uploaded_files, uploadHandler
+from upload.handler import  uploadHandler, getAllMetadata
 from pathlib import Path
 import json
 
 router = APIRouter(prefix="/upload", tags=["Upload"])
 
 @router.get("/")
-async def get_uploaded_files():
+async def getMetadata():
     """Get list of uploaded files with metadata"""
-    return list_uploaded_files()
+    return await getAllMetadata()
 
 @router.post("/")
 async def uploadAndGrading(
@@ -28,15 +28,7 @@ async def uploadAndGrading(
         # Process upload and grading
         result = await uploadHandler(file, institution_name)
         
-        return {
-            "message": f"Uploaded and processed {result['filename']} successfully",
-            "filename": result["filename"],
-            "grade": result["processing_result"]["grading_result"]["grade"],
-            "total_records": result["processing_result"]["grading_result"]["total_records"],
-            "completeness": result["processing_result"]["grading_result"]["completeness"],
-            "standardized_file": result["processing_result"]["standardized_file"],
-            "report_file": result["processing_result"]["report_file"]
-        }
+        return result
         
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

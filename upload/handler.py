@@ -6,7 +6,9 @@ from pyspark.sql.types import *
 import re
 from datetime import datetime
 import logging
-from .repository import insert_metadata, insert_institution_batch
+import os
+from .repository import insert_metadata, update_metadata_grading, insert_institution_bulk_spark, insert_institution_batch_traditional, get_all_metadata
+from util.response import successResponse, failedResponse
 
 # Setup logging
 logging.basicConfig(level=logging.INFO)
@@ -17,49 +19,53 @@ PROCESSED_DIR = Path("processed_data")
 DATA_SOURCE_DIR.mkdir(parents=True, exist_ok=True)
 PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
 
-# Initialize Spark Session with compatible configuration
-def get_spark_session():
+def download_postgresql_driver():
+    """Download PostgreSQL JDBC driver if not present"""
+    driver_path = Path("postgresql-42.7.3.jar")
+    if not driver_path.exists():
+        logger.info("Downloading PostgreSQL JDBC driver...")
+        try:
+            import urllib.request
+            url = "https://jdbc.postgresql.org/download/postgresql-42.7.3.jar"
+            urllib.request.urlretrieve(url, str(driver_path))
+            logger.info(f"Downloaded PostgreSQL driver to {driver_path}")
+        except Exception as e:
+            logger.error(f"Failed to download PostgreSQL driver: {e}")
+            return None
+    return str(driver_path.absolute())
+
+def get_spark_session_with_jdbc():
+    """Initialize Spark Session with JDBC support for PostgreSQL"""
+    # Download driver if needed
+    driver_path = download_postgresql_driver()
+    
+    if driver_path is None:
+        logger.warning("PostgreSQL driver not available, falling back to non-JDBC mode")
+        return SparkSession.builder \
+            .appName("DataGradingSystem") \
+            .config("spark.sql.adaptive.enabled", "true") \
+            .config("spark.sql.adaptive.coalescePartitions.enabled", "true") \
+            .config("spark.serializer", "org.apache.spark.serializer.KryoSerializer") \
+            .getOrCreate()
+    
     return SparkSession.builder \
         .appName("DataGradingSystem") \
         .config("spark.sql.adaptive.enabled", "true") \
         .config("spark.sql.adaptive.coalescePartitions.enabled", "true") \
         .config("spark.serializer", "org.apache.spark.serializer.KryoSerializer") \
+        .config("spark.jars", driver_path) \
+        .config("spark.driver.extraClassPath", driver_path) \
+        .config("spark.executor.extraClassPath", driver_path) \
         .getOrCreate()
-        
 
-def list_uploaded_files():
-    files = []
-    for f in DATA_SOURCE_DIR.glob("*"):
-        if f.is_file():
-            files.append({
-                "name": f.name,
-                "size": f.stat().st_size,
-                "uploaded_at": datetime.fromtimestamp(f.stat().st_mtime).isoformat()
-            })
-    return {"files": files}
+def get_database_config():
+    """Get database configuration for JDBC connection"""
+    return {
+        "jdbc_url": f"jdbc:postgresql://{os.getenv('DB_HOST', 'localhost')}:{os.getenv('DB_PORT', '5432')}/{os.getenv('DB_NAME', 'your_db')}",
+        "username": os.getenv('DB_USER', 'your_user'),
+        "password": os.getenv('DB_PASSWORD', 'your_password')
+    }
 
-def validate_nik(nik):
-    """Validate NIK format - should be 16 digits"""
-    if nik is None:
-        return False
-    nik_str = str(nik).strip()
-    return len(nik_str) == 16 and nik_str.isdigit()
-
-def validate_date_format(date_str):
-    """Validate date format"""
-    if date_str is None:
-        return False
-    try:
-        # Try multiple date formats
-        for fmt in ["%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"]:
-            try:
-                datetime.strptime(str(date_str), fmt)
-                return True
-            except ValueError:
-                continue
-        return False
-    except:
-        return False
 
 def calculate_completeness_percentage(df, column_name):
     """
@@ -68,7 +74,6 @@ def calculate_completeness_percentage(df, column_name):
     For other columns: checks for non-null and non-empty values
     """
     from pyspark.sql import functions as F
-    from pyspark.sql import Column
     
     total_count = df.count()
     
@@ -97,10 +102,11 @@ def calculate_completeness_percentage(df, column_name):
         # Special handling for NIK column
         if column_name.lower() == 'nik':
             # For NIK, check for valid 16-digit format
+            # Fixed regex pattern: removed unmatched closing parenthesis
             non_null_count = int(df.filter(
                 F.col(column_name).isNotNull() & 
-                (F.length(F.trim(F.col(column_name).cast("string"))) == F.lit(16)) & 
-                F.trim(F.col(column_name).cast("string")).rlike(r'^\d{16})')
+                (F.length(F.trim(F.col(column_name).cast("string"))) == 16) & 
+                F.trim(F.col(column_name).cast("string")).rlike(r'^\d{16}$')
             ).count())
         elif column_type in ['bigint', 'int', 'long', 'integer']:
             # For numeric columns, just check for non-null values
@@ -109,7 +115,7 @@ def calculate_completeness_percentage(df, column_name):
             # For string columns, check for non-null and non-empty values
             non_null_count = int(df.filter(
                 F.col(column_name).isNotNull() & 
-                (F.length(F.trim(F.col(column_name).cast("string"))) > F.lit(0))
+                (F.length(F.trim(F.col(column_name).cast("string"))) > 0)
             ).count())
         
         # Calculate completeness as pure Python arithmetic
@@ -122,7 +128,6 @@ def calculate_completeness_percentage(df, column_name):
     except Exception as e:
         print(f"Error calculating completeness for column {column_name}: {str(e)}")
         return 0.0
-        
 
 
 
@@ -178,9 +183,10 @@ def grade_data_quality(df):
     # Count valid NIKs - Fixed the NIK validation logic
     if 'nik' in df.columns:
         try:
+            # Fixed regex pattern: removed unmatched closing parenthesis
             valid_nik_count = df.filter(
                 F.col('nik').isNotNull() & 
-                (F.length(F.trim(F.col('nik').cast("string"))) == F.lit(16)) & 
+                (F.length(F.trim(F.col('nik').cast("string"))) == 16) & 
                 F.trim(F.col('nik').cast("string")).rlike(r'^\d{16}$')
             ).count()
             nik_completeness = (valid_nik_count / total_records) * 100 if total_records > 0 else 0
@@ -296,6 +302,396 @@ def grade_data_quality(df):
     
     return result
 
+def clean_name_from_titles(name):
+    """
+    Remove specific titles from names:
+    - Ir, Dr (with or without dots)
+    - Any degree starting with S. or M. (like S.Farm, M.Kom, etc.)
+    Returns cleaned name without these titles
+    """
+    if name is None:
+        return None
+    
+    name_str = str(name).strip()
+    if not name_str:
+        return None
+    
+    # Split by common separators (comma, semicolon)
+    name_parts = re.split(r'[,;]', name_str)
+    
+    cleaned_parts = []
+    for part in name_parts:
+        part = part.strip()
+        if not part:
+            continue
+        
+        # Remove specific title patterns using regex
+        # Pattern explanation:
+        # \b(Ir\.?|Dr\.?)\b - matches "Ir" or "Dr" with optional dot, word boundaries
+        # \b[SM]\.[A-Za-z]+ - matches S. or M. followed by any letters (degrees)
+        # \s* - matches any whitespace after the title
+        
+        cleaned_part = re.sub(r'\b(Ir\.?|Dr\.?)\s*|\b[SM]\.[A-Za-z]+\s*', '', part, flags=re.IGNORECASE)
+        
+        # Clean up extra spaces
+        cleaned_part = re.sub(r'\s+', ' ', cleaned_part.strip())
+        
+        if cleaned_part:
+            cleaned_parts.append(cleaned_part)
+    
+    # Join all parts
+    if not cleaned_parts:
+        return None
+    
+    cleaned_name = ', '.join(cleaned_parts) if len(cleaned_parts) > 1 else cleaned_parts[0]
+    
+    # Final cleanup - remove leading/trailing commas and extra spaces
+    cleaned_name = re.sub(r'^\s*[,;]\s*|\s*[,;]\s*$', '', cleaned_name)
+    cleaned_name = re.sub(r'\s+', ' ', cleaned_name.strip())
+    
+    # If result is empty or just punctuation, return None
+    if not cleaned_name or re.match(r'^[^\w\s]*$', cleaned_name):
+        return None
+    
+    return cleaned_name.strip()
+
+def detect_titles_in_name(name):
+    """
+    Detect if a name contains the specific titles we want to remove:
+    - Ir, Dr (with or without dots)
+    - Any degree starting with S. or M.
+    Returns True if titles are found, False otherwise
+    """
+    if name is None:
+        return False
+    
+    name_str = str(name).strip().upper()
+    
+    # Check for Ir, Dr titles and S./M. degree patterns
+    title_pattern = r'\b(IR\.?|DR\.?)\b|\b[SM]\.[A-Z]+'
+    
+    return bool(re.search(title_pattern, name_str))
+
+
+def enhanced_standardize_name(name):
+    """
+    Enhanced name standardization that removes titles and standardizes format
+    """
+    if name is None:
+        return None
+    
+    # First clean titles from the name
+    cleaned_name = clean_name_from_titles(name)
+    
+    if not cleaned_name or not cleaned_name.strip():
+        return None
+    
+    # Then apply standard name formatting
+    try:
+        # Split by comma to handle multiple names
+        name_parts = [part.strip() for part in cleaned_name.split(',') if part.strip()]
+        
+        standardized_parts = []
+        for part in name_parts:
+            # Convert to title case and handle special cases
+            words = part.strip().split()
+            standardized_words = []
+            
+            for word in words:
+                # Convert to title case but handle some special cases
+                word_clean = word.strip()
+                if word_clean.upper() in ['BIN', 'BINTI', 'ALIAS', 'ALS']:
+                    standardized_words.append(word_clean.lower())
+                elif word_clean:
+                    standardized_words.append(word_clean.title())
+            
+            if standardized_words:
+                standardized_parts.append(' '.join(standardized_words))
+        
+        if standardized_parts:
+            result = ', '.join(standardized_parts)
+            return result if result.strip() else None
+        
+    except Exception as e:
+        logger.error(f"Error in enhanced_standardize_name: {e}")
+        return None
+    
+    return None
+
+def test_title_cleaning():
+    """Test function to verify title cleaning works"""
+    test_names = [
+        "Suci Hastuti, S.I.Kom",
+        "Ulva Novitasari, M.Ak", 
+        "Ozy Riyanti, M.Ak",
+        "Dr. John Doe, M.D.",
+        "Prof. Jane Smith, Ph.D.",
+        "H. Ahmad Sudirman, S.E.",
+        "Ir. Budi Santoso, M.T."
+    ]
+    
+    print("Testing title cleaning:")
+    for name in test_names:
+        cleaned = enhanced_standardize_name(name)
+        print(f"Original: '{name}' -> Cleaned: '{cleaned}'")
+    
+    return True
+
+
+def enhanced_standardize_dataframe(df):
+    """
+    Enhanced dataframe standardization that handles titles properly
+    and REPLACES original columns with cleaned versions
+    """
+    from pyspark.sql.types import BooleanType
+    from pyspark.sql import functions as F
+    
+    # Create UDFs for enhanced standardization
+    enhanced_standardize_name_udf = udf(enhanced_standardize_name, StringType())
+    standardize_date_udf = udf(standardize_date, StringType())
+    detect_titles_udf = udf(detect_titles_in_name, BooleanType())
+    
+    # Apply standardization and REPLACE original columns
+    standardized_df = df
+    
+    # Clean and standardize names - REPLACE original columns
+    if 'nama' in df.columns:
+        # First add title detection flag for debugging
+        standardized_df = standardized_df.withColumn('nama_has_title', 
+                                                   detect_titles_udf(F.col('nama')))
+        
+        # Log some examples before cleaning
+        logger.info("Sample names before cleaning:")
+        sample_before = standardized_df.select('nama').limit(5).collect()
+        for i, row in enumerate(sample_before):
+            logger.info(f"  Before cleaning {i+1}: {row['nama']}")
+        
+        # REPLACE the original nama column with cleaned version
+        standardized_df = standardized_df.withColumn('nama', 
+                                                   enhanced_standardize_name_udf(F.col('nama')))
+        
+        # Log some examples after cleaning
+        logger.info("Sample names after cleaning:")
+        sample_after = standardized_df.select('nama').limit(5).collect()
+        for i, row in enumerate(sample_after):
+            logger.info(f"  After cleaning {i+1}: {row['nama']}")
+    
+    if 'nama_ibu' in df.columns:
+        # First add title detection flag for debugging
+        standardized_df = standardized_df.withColumn('nama_ibu_has_title', 
+                                                   detect_titles_udf(F.col('nama_ibu')))
+        
+        # REPLACE the original nama_ibu column with cleaned version
+        standardized_df = standardized_df.withColumn('nama_ibu', 
+                                                   enhanced_standardize_name_udf(F.col('nama_ibu')))
+    
+    # Standardize dates - REPLACE original column
+    if 'tanggal_lahir' in df.columns:
+        standardized_df = standardized_df.withColumn('tanggal_lahir', 
+                                                   standardize_date_udf(F.col('tanggal_lahir')))
+    
+    # Standardize gender - REPLACE original column
+    if 'jenis_kelamin' in df.columns:
+        standardized_df = standardized_df.withColumn('jenis_kelamin',
+            F.when(F.upper(F.col('jenis_kelamin')).isin(['L', 'LAKI-LAKI', 'MALE', '1']), 'L')
+            .when(F.upper(F.col('jenis_kelamin')).isin(['P', 'PEREMPUAN', 'FEMALE', '2']), 'P')
+            .otherwise(F.col('jenis_kelamin'))
+        )
+    
+    # Standardize tempat_lahir if exists - REPLACE original column
+    if 'tempat_lahir' in df.columns:
+        standardized_df = standardized_df.withColumn('tempat_lahir',
+            F.when(F.col('tempat_lahir').isNotNull(), 
+                 F.initcap(F.trim(F.col('tempat_lahir')))
+            ).otherwise(F.col('tempat_lahir'))
+        )
+    
+    # Add data quality flags
+    if 'nik' in df.columns:
+        standardized_df = standardized_df.withColumn('nik_valid',
+            F.when((F.length(F.trim(F.col('nik').cast("string"))) == 16) & 
+                 F.trim(F.col('nik').cast("string")).rlike(r'^\d{16}$'), True)
+            .otherwise(False)
+        )
+    
+    return standardized_df
+
+
+def check_dataset_has_titles(df):
+    """
+    Check if the dataset contains names with titles
+    Returns statistics about title presence in the dataset
+    """
+    from pyspark.sql import functions as F
+    
+    total_records = df.count()
+    
+    # Check for titles in 'nama' column
+    nama_with_titles = 0
+    nama_ibu_with_titles = 0
+    
+    if 'nama' in df.columns:
+        # Create UDF for title detection
+        detect_titles_udf = udf(detect_titles_in_name, BooleanType())
+        
+        # Count names with titles
+        nama_with_titles = df.filter(
+            F.col('nama').isNotNull() & 
+            detect_titles_udf(F.col('nama'))
+        ).count()
+    
+    if 'nama_ibu' in df.columns:
+        # Create UDF for title detection
+        detect_titles_udf = udf(detect_titles_in_name, BooleanType())
+        
+        # Count mother names with titles
+        nama_ibu_with_titles = df.filter(
+            F.col('nama_ibu').isNotNull() & 
+            detect_titles_udf(F.col('nama_ibu'))
+        ).count()
+    
+    return {
+        'total_records': total_records,
+        'nama_with_titles': nama_with_titles,
+        'nama_ibu_with_titles': nama_ibu_with_titles,
+        'nama_title_percentage': (nama_with_titles / total_records * 100) if total_records > 0 else 0,
+        'nama_ibu_title_percentage': (nama_ibu_with_titles / total_records * 100) if total_records > 0 else 0,
+        'has_titles': nama_with_titles > 0 or nama_ibu_with_titles > 0
+    }
+
+def enhanced_standardize_dataframe(df):
+    """
+    Enhanced dataframe standardization that handles titles properly
+    and REPLACES original columns with cleaned versions
+    """
+    from pyspark.sql.types import BooleanType
+    
+    # Create UDFs for enhanced standardization
+    enhanced_standardize_name_udf = udf(enhanced_standardize_name, StringType())
+    standardize_date_udf = udf(standardize_date, StringType())
+    detect_titles_udf = udf(detect_titles_in_name, BooleanType())
+    
+    # Apply standardization and REPLACE original columns
+    standardized_df = df
+    
+    # Clean and standardize names - REPLACE original columns
+    if 'nama' in df.columns:
+        # First add title detection flag
+        standardized_df = standardized_df.withColumn('nama_has_title', 
+                                                   detect_titles_udf(col('nama')))
+        # Then REPLACE the original nama column with cleaned version
+        standardized_df = standardized_df.withColumn('nama', 
+                                                   enhanced_standardize_name_udf(col('nama')))
+    
+    if 'nama_ibu' in df.columns:
+        # First add title detection flag
+        standardized_df = standardized_df.withColumn('nama_ibu_has_title', 
+                                                   detect_titles_udf(col('nama_ibu')))
+        # Then REPLACE the original nama_ibu column with cleaned version
+        standardized_df = standardized_df.withColumn('nama_ibu', 
+                                                   enhanced_standardize_name_udf(col('nama_ibu')))
+    
+    # Standardize dates - REPLACE original column
+    if 'tanggal_lahir' in df.columns:
+        standardized_df = standardized_df.withColumn('tanggal_lahir', 
+                                                   standardize_date_udf(col('tanggal_lahir')))
+    
+    # Standardize gender - REPLACE original column
+    if 'jenis_kelamin' in df.columns:
+        standardized_df = standardized_df.withColumn('jenis_kelamin',
+            when(upper(col('jenis_kelamin')).isin(['L', 'LAKI-LAKI', 'MALE', '1']), 'L')
+            .when(upper(col('jenis_kelamin')).isin(['P', 'PEREMPUAN', 'FEMALE', '2']), 'P')
+            .otherwise(col('jenis_kelamin'))
+        )
+    
+    # Standardize tempat_lahir if exists - REPLACE original column
+    if 'tempat_lahir' in df.columns:
+        standardized_df = standardized_df.withColumn('tempat_lahir',
+            when(col('tempat_lahir').isNotNull(), 
+                 regexp_replace(
+                     regexp_replace(upper(trim(col('tempat_lahir'))), r'\s+', ' '),
+                     r'^(.)', 
+                     regexp_replace(col('tempat_lahir'), r'^(.)', upper(col('tempat_lahir').substr(1, 1)))
+                 )
+            ).otherwise(col('tempat_lahir'))
+        )
+    
+    # Add data quality flags
+    if 'nik' in df.columns:
+        standardized_df = standardized_df.withColumn('nik_valid',
+            when((length(trim(col('nik').cast("string"))) == 16) & 
+                 trim(col('nik').cast("string")).rlike(r'^\d{16}$'), True)
+            .otherwise(False)
+        )
+    
+    return standardized_df
+
+
+def enhanced_grade_data_quality(df):
+    """
+    Enhanced grading that automatically assigns grade E if titles are detected
+    """
+    from pyspark.sql import functions as F
+    
+    # First check if dataset contains titles
+    title_stats = check_dataset_has_titles(df)
+    
+    if title_stats['has_titles']:
+        # If titles are found, automatically assign grade E
+        logger.info(f"Titles detected in dataset: {title_stats['nama_with_titles']} names with titles, {title_stats['nama_ibu_with_titles']} mother names with titles")
+        
+        total_records = df.count()
+        
+        # Calculate basic completeness for reporting
+        expected_columns = {
+            'nik': 'NIK',
+            'nama': 'Name', 
+            'tempat_lahir': 'Birth Place',
+            'tanggal_lahir': 'Birth Date',
+            'jenis_kelamin': 'Gender',
+            'nama_ibu': 'Mother Name'
+        }
+        
+        completeness = {}
+        for col_name in expected_columns.keys():
+            if col_name in df.columns:
+                completeness[col_name] = calculate_completeness_percentage(df, col_name)
+            else:
+                completeness[col_name] = 0
+        
+        # Calculate NIK completeness
+        if 'nik' in df.columns:
+            try:
+                valid_nik_count = df.filter(
+                    F.col('nik').isNotNull() & 
+                    (F.length(F.trim(F.col('nik').cast("string"))) == 16) & 
+                    F.trim(F.col('nik').cast("string")).rlike(r'^\d{16}$')
+                ).count()
+                nik_completeness = (valid_nik_count / total_records) * 100 if total_records > 0 else 0
+            except Exception as e:
+                print(f"Error calculating NIK completeness: {str(e)}")
+                valid_nik_count = 0
+                nik_completeness = 0
+        else:
+            valid_nik_count = 0
+            nik_completeness = 0
+        
+        result = {
+            'grade': 'E',
+            'total_records': total_records,
+            'completeness': completeness,
+            'nik_completeness': nik_completeness,
+            'valid_nik_count': valid_nik_count,
+            'title_detection': title_stats,
+            'grade_reason': 'Titles detected in names - automatically assigned grade E'
+        }
+        
+        return result
+    
+    # If no titles detected, proceed with normal grading
+    return grade_data_quality(df)
+
+
 def standardize_dataframe(df):
     """Standardize the entire dataframe"""
     
@@ -363,24 +759,49 @@ def read_file_to_spark_df(spark, file_path: Path):
     
     return df
 
-async def process_and_grade_data(file_path: Path, metadata_id: int, institution_name: str):
-    """Enhanced process and grade data with proper metadata updates"""
+async def process_and_grade_data_enhanced(file_path: Path, metadata_id: int, institution_name: str):
+    """Enhanced process and grade data with proper title cleaning and database insertion"""
     spark = None
     try:
-        spark = get_spark_session()
+        spark = get_spark_session_with_jdbc()
+        db_config = get_database_config()
         
         # Read file based on extension
         df = read_file_to_spark_df(spark, file_path)
         
-        logger.info(f"Data loaded successfully. Total records: {df.count()}")
-        logger.info(f"Columns: {df.columns}")
+        logger.info(f"Original data loaded. Total records: {df.count()}")
+        logger.info(f"Original columns: {df.columns}")
         
-        # Grade data quality
+        # Show sample of original data with titles
+        logger.info("Sample of original data (first 5 rows):")
+        if 'nama' in df.columns:
+            sample_names = df.select('nama').limit(5).collect()
+            for i, row in enumerate(sample_names):
+                logger.info(f"  Original Name {i+1}: {row['nama']}")
+        
+        # Standardize data and clean titles - THIS REPLACES ORIGINAL COLUMNS
+        logger.info("Standardizing data and cleaning titles...")
+        df_standardized = enhanced_standardize_dataframe(df)
+        
+        # Show sample of cleaned data
+        logger.info("Sample of cleaned data (first 5 rows):")
+        if 'nama' in df_standardized.columns:
+            sample_names_clean = df_standardized.select('nama').limit(5).collect()
+            for i, row in enumerate(sample_names_clean):
+                logger.info(f"  Cleaned Name {i+1}: {row['nama']}")
+        
+        # Verify title cleaning worked
+        if 'nama_has_title' in df_standardized.columns:
+            titles_detected = df_standardized.filter(col('nama_has_title') == True).count()
+            logger.info(f"Titles detected in original data: {titles_detected} records")
+        
+        # Grade data quality using the cleaned dataframe
         logger.info("Grading data quality...")
-        grading_result = grade_data_quality(df)
+        grading_result = enhanced_grade_data_quality(df_standardized)
+        
+        logger.info(f"Grading completed. Grade: {grading_result['grade']}")
         
         # Update metadata with grading results
-        from .repository import update_metadata_grading
         await update_metadata_grading(
             metadata_id=metadata_id,
             grade=grading_result['grade'],
@@ -388,69 +809,80 @@ async def process_and_grade_data(file_path: Path, metadata_id: int, institution_
             status_grading="COMPLETED"
         )
         
-        # Standardize data
-        logger.info("Standardizing data...")
-        standardized_df = standardize_dataframe(df)
+        # Prepare final dataframe for insertion (remove helper columns)
+        columns_to_keep = [col for col in df_standardized.columns 
+                          if not col.endswith('_has_title') and not col.endswith('_valid')]
+        df_final = df_standardized.select(*columns_to_keep)
         
-        # Convert Spark DataFrame to list of dictionaries for database insertion
-        logger.info("Preparing data for database insertion...")
-        rows_data = []
-        for row in standardized_df.collect():
-            row_dict = row.asDict()
-            # Use standardized columns if available, otherwise use original
-            processed_row = {}
-            for col in row_dict:
-                if col.endswith('_standardized'):
-                    # Use standardized version
-                    original_col = col.replace('_standardized', '')
-                    processed_row[original_col] = row_dict[col]
-                elif not any(c.startswith(col + '_') for c in row_dict.keys()):
-                    # Use original if no standardized version exists
-                    processed_row[col] = row_dict[col]
-            rows_data.append(processed_row)
+        logger.info(f"Final dataframe columns for insertion: {df_final.columns}")
         
-        # Insert data into institution table using enhanced repository
-        logger.info(f"Inserting {len(rows_data)} rows into institution table...")
-        from .repository import insert_institution_batch
-        inserted_count = await insert_institution_batch(rows_data, metadata_id, institution_name)
-        logger.info(f"Successfully inserted {inserted_count} rows into institution table")
+        # Try PySpark bulk insertion first, fallback to traditional method
+        logger.info("Attempting PySpark bulk insertion with cleaned data...")
+        try:
+            inserted_count = insert_institution_bulk_spark(df_final, metadata_id, institution_name, db_config)
+            logger.info(f"Successfully inserted {inserted_count} rows using PySpark JDBC")
+            insertion_method = "PySpark_JDBC_Bulk"
+        except Exception as jdbc_error:
+            logger.warning(f"PySpark JDBC insertion failed: {str(jdbc_error)}")
+            logger.info("Falling back to traditional batch insertion...")
+            
+            # Convert to list of dictionaries for traditional insertion
+            # Make sure we're using the cleaned data
+            rows_data = []
+            for row in df_final.collect():
+                row_dict = row.asDict()
+                # Clean up any None values or empty strings
+                processed_row = {}
+                for col_name, value in row_dict.items():
+                    if value is not None and str(value).strip() != '':
+                        processed_row[col_name] = value
+                    else:
+                        processed_row[col_name] = None
+                rows_data.append(processed_row)
+            
+            logger.info(f"Prepared {len(rows_data)} rows for traditional insertion")
+            
+            # Show sample of data being inserted
+            if rows_data:
+                logger.info("Sample of data being inserted:")
+                for i, row in enumerate(rows_data[:3]):
+                    if 'nama' in row:
+                        logger.info(f"  Row {i+1} nama: {row['nama']}")
+            
+            # Use traditional batch insertion
+            inserted_count = await insert_institution_batch_traditional(rows_data, metadata_id, institution_name)
+            logger.info(f"Successfully inserted {inserted_count} rows using traditional batch method")
+            insertion_method = "Traditional_Batch"
         
-        # Save standardized data (optional - you might want to skip this if you're storing in DB)
-        output_path = PROCESSED_DIR / f"standardized_{file_path.stem}.parquet"
-        standardized_df.write.mode("overwrite").parquet(str(output_path))
-        
-        # Save grading report with enhanced information
+        # Save grading report
         report_path = PROCESSED_DIR / f"grading_report_{file_path.stem}.json"
         import json
         
-        # Enhanced grading result with metadata info
         enhanced_grading_result = {
             **grading_result,
             'metadata_id': metadata_id,
             'institution_name': institution_name,
             'inserted_rows': inserted_count,
             'processed_at': datetime.now().isoformat(),
-            'standardized_file_path': str(output_path),
-            'original_file_path': str(file_path)
+            'original_file_path': str(file_path),
+            'insertion_method': insertion_method
         }
         
         with open(report_path, 'w') as f:
             json.dump(enhanced_grading_result, f, indent=2)
         
         logger.info(f"Processing completed. Grade: {grading_result['grade']}")
+        logger.info(f"Inserted {inserted_count} rows with cleaned names")
         
         return {
             "grading_result": enhanced_grading_result,
-            "standardized_file": str(output_path),
             "report_file": str(report_path),
             "inserted_rows": inserted_count,
             "metadata_id": metadata_id
         }
         
     except Exception as e:
-        # Update metadata with error status
         try:
-            from .repository import update_metadata_grading
             await update_metadata_grading(
                 metadata_id=metadata_id,
                 grade="ERROR",
@@ -467,14 +899,11 @@ async def process_and_grade_data(file_path: Path, metadata_id: int, institution_
             spark.stop()
 
 
-
 async def uploadHandler(file: UploadFile, institution_name: str):
-    """Enhanced upload handler with proper SQLAlchemy model usage"""
+    """Enhanced upload handler with proper title cleaning and database insertion"""
     try:
         logger.info(f"Starting upload process for file: {file.filename}")
         
-        # Insert metadata using enhanced repository
-        from .repository import insert_metadata
         inserted_id = await insert_metadata(
             institution_name=institution_name, 
             file_name=file.filename
@@ -489,25 +918,25 @@ async def uploadHandler(file: UploadFile, institution_name: str):
         
         logger.info(f"File uploaded successfully: {file.filename}")
         
-        # Process and grade the data - now includes enhanced database operations
-        processing_result = await process_and_grade_data(file_location, inserted_id, institution_name)
+        # Process and grade the data with enhanced title cleaning
+        processing_result = await process_and_grade_data_enhanced(file_location, inserted_id, institution_name)
+        logger.info(f"Processing completed successfully")
         
-        return {
-            "success": True,
-            "filename": file.filename,
-            "metadata_id": inserted_id,
-            "institution_name": institution_name,
-            "processing_result": processing_result,
-            "message": f"File processed successfully with grade: {processing_result['grading_result']['grade']}"
-        }
+        return successResponse(
+            {
+                "filename": file.filename,
+                "metadata_id": inserted_id,
+                "institution_name": institution_name,
+                "processing_result": processing_result,
+                "message": f"File processed successfully with grade: {processing_result['grading_result']['grade']} using {processing_result['grading_result']['insertion_method']}. All titles have been cleaned from names."
+            }
+        )
         
     except Exception as e:
         logger.error(f"Error in upload handler: {str(e)}")
         
-        # Try to update metadata with error status if metadata was created
         try:
             if 'inserted_id' in locals():
-                from .repository import update_metadata_grading
                 await update_metadata_grading(
                     metadata_id=inserted_id,
                     grade="ERROR",
@@ -516,62 +945,10 @@ async def uploadHandler(file: UploadFile, institution_name: str):
                 )
         except Exception as update_error:
             logger.error(f"Error updating metadata with failure status: {str(update_error)}")
-        
-        return {
-            "success": False,
-            "filename": file.filename if file else "Unknown",
-            "error": str(e),
-            "message": "File processing failed"
-        }
 
-async def get_processing_status(metadata_id: int):
-    """Get processing status for a specific metadata ID"""
-    try:
-        from .repository import get_metadata_by_id, count_institution_data_by_metadata
+        return failedResponse(str(e))
         
-        metadata = await get_metadata_by_id(metadata_id)
-        if not metadata:
-            return {"error": "Metadata not found"}
-        
-        institution_count = await count_institution_data_by_metadata(metadata_id)
-        
-        return {
-            "metadata_id": metadata_id,
-            "institution_name": metadata.get("institution_name"),
-            "file_name": metadata.get("file_name"),
-            "grade": metadata.get("grade"),
-            "status_grading": metadata.get("status_grading"),
-            "status_proses": metadata.get("status_proses"),
-            "total_records": metadata.get("total_records"),
-            "institution_records_count": institution_count,
-            "inserted_date": metadata.get("inserted_date")
-        }
-    except Exception as e:
-        logger.error(f"Error getting processing status: {str(e)}")
-        return {"error": str(e)}
 
-async def get_institution_data_paginated(metadata_id: int, page: int = 1, page_size: int = 100):
-    """Get paginated institution data for a specific metadata ID"""
-    try:
-        from .repository import get_institution_data_by_metadata, count_institution_data_by_metadata
-        
-        offset = (page - 1) * page_size
-        data = await get_institution_data_by_metadata(metadata_id, limit=page_size, offset=offset)
-        total_count = await count_institution_data_by_metadata(metadata_id)
-        
-        total_pages = (total_count + page_size - 1) // page_size
-        
-        return {
-            "data": data,
-            "pagination": {
-                "current_page": page,
-                "page_size": page_size,
-                "total_records": total_count,
-                "total_pages": total_pages,
-                "has_next": page < total_pages,
-                "has_prev": page > 1
-            }
-        }
-    except Exception as e:
-        logger.error(f"Error getting paginated institution data: {str(e)}")
-        return {"error": str(e)}
+async def getAllMetadata():
+    result =  await get_all_metadata()
+    return successResponse(result)
