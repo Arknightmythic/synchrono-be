@@ -1,6 +1,8 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from upload.route import router as upload_router 
+from history.route import router as history_router 
+from synchronization.route import router as sync_router 
 from contextlib import asynccontextmanager
 from util.database import database
 
@@ -26,6 +28,8 @@ app.add_middleware(
 )
 
 app.include_router(upload_router)
+app.include_router(history_router)
+app.include_router(sync_router)
 
 @app.get("/")
 def read_root():

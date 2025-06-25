@@ -5,6 +5,25 @@ from .model import metadata_table, institution_table
 from datetime import date, datetime
 import re
 from pyspark.sql.types import StringType, DateType
+from pathlib import Path
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import *
+from pyspark.sql.types import *
+
+def get_spark_session_with_jdbc():
+    """Initialize Spark Session with JDBC support for PostgreSQL"""
+    # Download driver if needed
+    driver_path = "postgresql-42.7.3.jar"
+    
+    return SparkSession.builder \
+        .appName("DataGradingSystem") \
+        .config("spark.sql.adaptive.enabled", "true") \
+        .config("spark.sql.adaptive.coalescePartitions.enabled", "true") \
+        .config("spark.serializer", "org.apache.spark.serializer.KryoSerializer") \
+        .config("spark.jars", driver_path) \
+        .config("spark.driver.extraClassPath", driver_path) \
+        .config("spark.executor.extraClassPath", driver_path) \
+        .getOrCreate()
 
 
 async def insert_metadata(institution_name: str, file_name: str) -> int:
