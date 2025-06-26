@@ -1,10 +1,11 @@
 from sqlalchemy import (
-    Table, Column, Integer, String, Date, DateTime, Numeric,
+    Table, Column, Integer, String, Date, DateTime, Numeric, Float, Boolean,
     MetaData, ForeignKey, func
 )
 
 metadata = MetaData()
 
+# Existing tables
 metadata_table = Table(
     "metadata",
     metadata,
@@ -40,4 +41,36 @@ institution_table = Table(
     Column("inserted_date", DateTime, server_default=func.now(), nullable=True),
     Column("last_update", DateTime, server_default=func.now(), nullable=True),
     Column("metadata_id", Integer, ForeignKey("metadata.id"), nullable=True),
+)
+
+# New: master_table
+master_table = Table(
+    "master",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("nama", String, nullable=True),
+    Column("nik", String, nullable=True),
+    Column("nama_lengkap", String, nullable=True),
+    Column("tempat_lahir", String, nullable=True),
+    Column("tanggal_lahir", Date, nullable=True),
+    Column("jenis_kelamin", String, nullable=True),
+    Column("nama_ibu", String, nullable=True),
+    Column("status_kematian", String, nullable=True),
+    Column("provinsi", String, nullable=True),
+    Column("kabupaten", String, nullable=True),
+    Column("kecamatan", String, nullable=True),
+    Column("kelurahan", String, nullable=True),
+)
+
+# New: pivot_table
+pivot_table = Table(
+    "pivot",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("institution_id", String, nullable=True),
+    Column("nik", String, nullable=True),
+    Column("match_score", Float, nullable=True),
+    Column("is_match", Boolean, nullable=True),
+    Column("metadata_id", Integer, ForeignKey("metadata.id"), nullable=False),
+    Column("reason", String, nullable=True),
 )

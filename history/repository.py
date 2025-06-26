@@ -101,7 +101,7 @@ def downloadData(match_type: str, metadata_id: str, file_format: str = "csv", gr
         raise ValueError(f"No {match_type} data found for metadata_id: {metadata_id}")
 
     # Apply grade-based column filtering
-    if grade and grade.upper() in ["C", "D"]:
+    if grade and grade.upper() in ["C", "D", "E"]:
         # For grades C and D, exclude NIK column
         if 'nik' in pandas_df.columns:
             pandas_df = pandas_df.drop('nik', axis=1)
