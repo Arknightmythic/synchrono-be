@@ -104,22 +104,25 @@ async def match_institution(match_type: str, nik: str, institution_id: int):
 async def previewHandler(metadata_id: int):
     res = await find_metadata_by_id(metadata_id)
     if res['grade'] == "A" or res['grade'] == 'a':
-        res_match = await select_top_ten_grade(metadata_id, 1)
-        res_unmatch = await select_top_ten_grade(metadata_id, 3)
+        res_match_raw = await select_top_ten_grade(metadata_id, 1)
+        res_unmatch_raw = await select_top_ten_grade(metadata_id, 3)
         
         res_match = []
         res_unmatch = []
-        for match in res_match:
-            temp = {}
-            temp['institution'] = match
-            match_master = await find_master_by_nik(match['nik'])
-            temp['master'] = match_master
-            res_match.append(temp)
 
-        for unmatch in res_unmatch:
-            temp = {}
-            temp['institution'] = unmatch
-            res_unmatch.append(temp)
+        if res_match != None:
+            for match in res_match_raw:
+                temp = {}
+                temp['institution'] = match
+                match_master = await find_master_by_nik(match['nik'])
+                temp['master'] = match_master
+                res_match.append(temp)
+
+        if res_unmatch != None:
+            for unmatch in res_unmatch_raw:
+                temp = {}
+                temp['institution'] = unmatch
+                res_unmatch.append(temp)
         
         response = {
             "match": res_match,
