@@ -198,7 +198,7 @@ async def select_top_ten_grade(metadata_id: int, status_code: int):
         )
     ).limit(10)
 
-    return await database.execute(query)
+    return await database.fetch_all(query)
 
 async def get_top_institutions_with_pivot(
     metadata_id: int, 
