@@ -1,6 +1,8 @@
-from sqlalchemy import select, or_, null, and_
+from sqlalchemy import select, or_, null, and_, update, delete, text, cast, String, Integer
 from upload.model import metadata_table, institution_table, master_table, pivot_table
 from util.database import database
+from typing import List, Dict, Any
+
 
 async def get_all_metadata() -> list:
     """Select metadata records where status_process is filled (not null and not empty)"""
@@ -64,3 +66,198 @@ async def get_all_master_data() -> list:
     query = select(master_table)
     result = await database.fetch_all(query)
     return result
+
+from sqlalchemy import or_
+
+async def get_institutions_by_metadata_and_null_status(metadata_id: int):
+    query = select(institution_table).where(
+        and_(
+            institution_table.c.metadata_id == metadata_id,
+            or_(
+                institution_table.c.status_code.is_(None),
+                institution_table.c.status_code == ""
+            )
+        )
+    )
+    return await database.fetch_all(query)
+
+async def get_pivot_for_similiarity(institution_id: int):
+    pivot_query = select(pivot_table).where(
+            pivot_table.c.institution_id == institution_id
+        )
+    
+    pivot_rows = await database.fetch_all(pivot_query)
+
+    return pivot_rows
+
+async def find_master_by_nik(nik: str):
+    master_query = select(master_table).where(master_table.c.nik == nik)
+    master_data = await database.fetch_one(master_query)
+
+    return master_data
+
+
+# Get master data by NIK
+async def get_master_by_nik(nik: str):
+    query = select(master_table).where(master_table.c.nik == nik)
+    return await database.fetch_one(query)
+
+# Update institution with master data
+async def update_institution_from_master(institution_id: int, master_data: dict):
+    update_data = {
+        "nik": master_data.get("nik"),
+        "nama_lengkap": master_data.get("nama"),
+        "tempat_lahir": master_data.get("tempat_lahir"),
+        "tanggal_lahir": master_data.get("tanggal_lahir"),
+        "jenis_kelamin": master_data.get("jenis_kelamin"),
+        "nama_ibu": master_data.get("nama_ibu"),
+        "status_kematian": master_data.get("status_kematian"),
+        "provinsi": master_data.get("provinsi"),
+        "kabupaten": master_data.get("kabupaten"),
+        "kecamatan": master_data.get("kecamatan"),
+        "kelurahan": master_data.get("kelurahan"),
+        "status_code": "2",
+        "status_type": "Manual Match"
+    }
+    query = update(institution_table).where(institution_table.c.id == institution_id).values(**update_data)
+    await database.execute(query)
+    
+    
+async def update_institution_mark_as_done(institution_id: int):
+    update_data = {
+        "status_code": "4",
+        "status_type": "Manual Unmatch"
+    }
+    query = update(institution_table).where(institution_table.c.id == institution_id).values(**update_data)
+    await database.execute(query)
+
+async def update_metadata_mark_as_done(metadata_id: int):
+    update_data = {
+        "status_proses": "Completed",
+    }
+    query = update(metadata_table).where(metadata_table.c.id == metadata_id).values(**update_data)
+    await database.execute(query)
+
+# Update institution to unmatch
+async def update_institution_unmatch(institution_id: int):
+    query = update(institution_table).where(institution_table.c.id == institution_id).values(
+        status_code="4",
+        status_type="Manual Unmatch"
+    )
+    await database.execute(query)
+
+# Mark pivot as match
+async def update_pivot_match(nik: str, institution_id: int):
+    # Update is_match to True
+    query = update(pivot_table).where(
+        and_(
+            pivot_table.c.nik == nik,
+            pivot_table.c.institution_id == institution_id
+        )
+    ).values(is_match=True)
+    await database.execute(query)
+
+    # Delete other entries with same nik & institution_id and is_match IS NULL
+    query = delete(pivot_table).where(
+        and_(
+            pivot_table.c.nik == nik,
+            pivot_table.c.institution_id == institution_id,
+            pivot_table.c.is_match.is_(None)
+        )
+    )
+    await database.execute(query)
+
+# Delete all pivot entries for unmatch
+async def delete_pivot_entries(nik: str, institution_id: int):
+    query = delete(pivot_table).where(
+        and_(
+            pivot_table.c.nik == nik,
+            pivot_table.c.institution_id == institution_id
+        )
+    )
+    await database.execute(query)
+
+# Delete all pivot entries for unmatch
+async def delete_pivot_entries_mark_as_done(institution_id: int):
+    query = delete(pivot_table).where(
+        pivot_table.c.institution_id == institution_id
+    )
+    await database.execute(query)
+
+
+async def find_metadata_by_id(metadata_id: int):
+    query = select(metadata_table).where(metadata_table.c.id == metadata_id)
+    return await database.fetch_one(query)
+
+
+async def select_top_ten_grade(metadata_id: int, status_code: int):
+    query = select(institution_table).where(
+        and_(
+            institution_table.c.metadata_id == metadata_id,
+            institution_table.c.status_code == str(status_code)
+        )
+    ).limit(10)
+
+    return await database.execute(query)
+
+async def get_top_institutions_with_pivot(
+    metadata_id: int, 
+    limit: int = 10
+) -> List[Dict[str, Any]]:
+    """
+    Get top institutions with highest match scores from pivot table
+    
+    Args:
+        metadata_id: Specific metadata_id to filter
+        limit: Number of records to return (default: 10)
+        
+    Returns:
+        List of dictionaries containing institution and pivot data
+    """
+    query = select(
+        institution_table.c.id.label('institution_id'),
+        institution_table.c.nama_institusi,
+        institution_table.c.nik,
+        institution_table.c.nama_lengkap,
+        institution_table.c.tempat_lahir,
+        institution_table.c.tanggal_lahir,
+        institution_table.c.jenis_kelamin,
+        institution_table.c.nama_ibu,
+        institution_table.c.status_kematian,
+        institution_table.c.provinsi,
+        institution_table.c.kabupaten,
+        institution_table.c.kecamatan,
+        institution_table.c.kelurahan,
+        institution_table.c.match_score.label('institution_match_score'),
+        institution_table.c.status_code,
+        institution_table.c.status_type,
+        institution_table.c.inserted_date,
+        institution_table.c.last_update,
+        institution_table.c.metadata_id.label('institution_metadata_id'),
+        pivot_table.c.id.label('pivot_id'),
+        pivot_table.c.institution_id.label('pivot_institution_id'),
+        pivot_table.c.match_score.label('pivot_match_score'),
+        pivot_table.c.is_match,
+        pivot_table.c.metadata_id.label('pivot_metadata_id'),
+        pivot_table.c.reason
+    ).select_from(
+        institution_table.join(
+            pivot_table, 
+            institution_table.c.id == pivot_table.c.institution_id
+        )
+    ).where(
+        and_(
+            institution_table.c.metadata_id == metadata_id,
+            institution_table.c.status_code == '2'  
+        )
+    ).order_by(
+        pivot_table.c.match_score.desc()
+    ).limit(limit)
+    
+    return await database.fetch_all(query)
+
+
+
+
+
+

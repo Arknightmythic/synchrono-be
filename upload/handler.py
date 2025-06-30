@@ -498,14 +498,6 @@ def enhanced_standardize_dataframe(df):
             .otherwise(F.col('jenis_kelamin'))
         )
     
-    # Standardize tempat_lahir if exists - REPLACE original column
-    if 'tempat_lahir' in df.columns:
-        standardized_df = standardized_df.withColumn('tempat_lahir',
-            F.when(F.col('tempat_lahir').isNotNull(), 
-                 F.initcap(F.trim(F.col('tempat_lahir')))
-            ).otherwise(F.col('tempat_lahir'))
-        )
-    
     # Add data quality flags
     if 'nik' in df.columns:
         standardized_df = standardized_df.withColumn('nik_valid',
@@ -602,18 +594,6 @@ def enhanced_standardize_dataframe(df):
             when(upper(col('jenis_kelamin')).isin(['L', 'LAKI-LAKI', 'MALE', '1']), 'L')
             .when(upper(col('jenis_kelamin')).isin(['P', 'PEREMPUAN', 'FEMALE', '2']), 'P')
             .otherwise(col('jenis_kelamin'))
-        )
-    
-    # Standardize tempat_lahir if exists - REPLACE original column
-    if 'tempat_lahir' in df.columns:
-        standardized_df = standardized_df.withColumn('tempat_lahir',
-            when(col('tempat_lahir').isNotNull(), 
-                 regexp_replace(
-                     regexp_replace(upper(trim(col('tempat_lahir'))), r'\s+', ' '),
-                     r'^(.)', 
-                     regexp_replace(col('tempat_lahir'), r'^(.)', upper(col('tempat_lahir').substr(1, 1)))
-                 )
-            ).otherwise(col('tempat_lahir'))
         )
     
     # Add data quality flags

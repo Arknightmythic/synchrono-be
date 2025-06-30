@@ -1,7 +1,8 @@
 from sqlalchemy import select, insert, update
 from typing import List, Dict, Any, Optional
 from util.database import database
-from .model import metadata_table, institution_table 
+from .model import metadata_table, institution_table, pivot_table, master_table
+from sqlalchemy import select, and_, or_
 from datetime import date, datetime
 import re
 from pyspark.sql.types import StringType, DateType
@@ -589,6 +590,172 @@ def _format_date_for_db_comprehensive(date_value: Any) -> Optional[Any]:
     except Exception as e:
         print(f"Error formatting date {date_value}: {str(e)}")
         return None
+    
+def get_institution_with_similarity_data(session, metadata_id):
+    """
+    Fetch institution data with their corresponding similarity data from master table
+    
+    Args:
+        session: SQLAlchemy session
+        metadata_id: The metadata ID from frontend
+        
+    Returns:
+        List of dictionaries containing institution data and similarity data
+    """
+    
+    # Step 1: Get all institution data where metadata_id matches and status_code is null or empty
+    institution_query = select(institution_table).where(
+        and_(
+            institution_table.c.metadata_id == metadata_id,
+            or_(
+                institution_table.c.status_code.is_(None),
+                institution_table.c.status_code == ""
+            )
+        )
+    )
+    
+    institution_results = session.execute(institution_query).fetchall()
+    
+    # Step 2: For each institution, get corresponding master data through pivot table
+    result_data = []
+    
+    for institution_row in institution_results:
+        # Convert institution row to dictionary
+        institution_data = {
+            "id": institution_row.id,
+            "nama_institusi": institution_row.nama_institusi,
+            "nik": institution_row.nik,
+            "nama_lengkap": institution_row.nama_lengkap,
+            "tempat_lahir": institution_row.tempat_lahir,
+            "tanggal_lahir": institution_row.tanggal_lahir,
+            "jenis_kelamin": institution_row.jenis_kelamin,
+            "nama_ibu": institution_row.nama_ibu,
+            "status_kematian": institution_row.status_kematian,
+            "provinsi": institution_row.provinsi,
+            "kabupaten": institution_row.kabupaten,
+            "kecamatan": institution_row.kecamatan,
+            "kelurahan": institution_row.kelurahan,
+            "match_score": float(institution_row.match_score) if institution_row.match_score else None,
+            "status_code": institution_row.status_code,
+            "status_type": institution_row.status_type,
+            "inserted_date": institution_row.inserted_date,
+            "last_update": institution_row.last_update,
+            "metadata_id": institution_row.metadata_id
+        }
+        
+        # Query to get master data through pivot table
+        similarity_query = select(
+            master_table,
+            pivot_table.c.match_score,
+            pivot_table.c.is_match,
+            pivot_table.c.reason
+        ).select_from(
+            pivot_table.join(
+                master_table, 
+                pivot_table.c.nik == master_table.c.nik
+            )
+        ).where(
+            pivot_table.c.institution_id == str(institution_row.id)
+        )
+        
+        similarity_results = session.execute(similarity_query).fetchall()
+        
+        # Convert similarity results to list of dictionaries
+        similarity_data = []
+        for similarity_row in similarity_results:
+            master_data = {
+                "id": similarity_row.id,
+                "nama": similarity_row.nama,
+                "nik": similarity_row.nik,
+                "nama_lengkap": similarity_row.nama_lengkap,
+                "tempat_lahir": similarity_row.tempat_lahir,
+                "tanggal_lahir": similarity_row.tanggal_lahir,
+                "jenis_kelamin": similarity_row.jenis_kelamin,
+                "nama_ibu": similarity_row.nama_ibu,
+                "status_kematian": similarity_row.status_kematian,
+                "provinsi": similarity_row.provinsi,
+                "kabupaten": similarity_row.kabupaten,
+                "kecamatan": similarity_row.kecamatan,
+                "kelurahan": similarity_row.kelurahan,
+                "match_score": float(similarity_row.match_score) if similarity_row.match_score else None,
+                "is_match": similarity_row.is_match,
+                "reason": similarity_row.reason or ""
+            }
+            
+            similarity_data.append({
+                "master_data": master_data,
+                "reason": similarity_row.reason or ""
+            })
+        
+        # Combine institution data with similarity data
+        result_data.append({
+            "institution_data": institution_data,
+            "similarity_data": similarity_data
+        })
+    
+    return result_data
+
+# Alternative approach using raw SQL if you prefer
+def get_institution_with_similarity_data_raw_sql(session, metadata_id):
+    """
+    Alternative implementation using raw SQL
+    """
+    
+    # Step 1: Get institution data
+    institution_sql = """
+        SELECT * FROM institution 
+        WHERE metadata_id = :metadata_id 
+        AND (status_code IS NULL OR status_code = '')
+    """
+    
+    institution_results = session.execute(
+        institution_sql, 
+        {"metadata_id": metadata_id}
+    ).fetchall()
+    
+    result_data = []
+    
+    for institution_row in institution_results:
+        # Convert to dict (assuming you have a way to convert row to dict)
+        institution_data = dict(institution_row._mapping)
+        
+        # Step 2: Get similarity data for this institution
+        similarity_sql = """
+            SELECT b.*, a.match_score as pivot_match_score, a.is_match, a.reason
+            FROM pivot a 
+            JOIN master b ON a.nik = b.nik 
+            WHERE a.institution_id = :institution_id
+        """
+        
+        similarity_results = session.execute(
+            similarity_sql, 
+            {"institution_id": str(institution_row.id)}
+        ).fetchall()
+        
+        similarity_data = []
+        for similarity_row in similarity_results:
+            master_data = dict(similarity_row._mapping)
+            # Remove pivot-specific fields from master_data
+            pivot_match_score = master_data.pop('pivot_match_score', None)
+            is_match = master_data.pop('is_match', None)
+            reason = master_data.pop('reason', '') or ''
+            
+            # Add pivot fields back to master_data if needed
+            master_data['match_score'] = pivot_match_score
+            master_data['is_match'] = is_match
+            
+            similarity_data.append({
+                "master_data": master_data,
+                "reason": reason
+            })
+        
+        result_data.append({
+            "institution_data": institution_data,
+            "similarity_data": similarity_data
+        })
+    
+    return result_data
+
 
 def _normalize_gender(gender_value: Any) -> Optional[str]:
     """Normalize gender values"""
