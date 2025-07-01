@@ -104,9 +104,15 @@ async def get_master_by_nik(nik: str):
 
 # Update institution with master data
 async def update_institution_from_master(institution_id: int, master_data: dict):
+    temp_nama = ""
+    if master_data.get("nama") == None or master_data.get("nama") == "":
+        temp_nama = master_data.get("nama_lengkap")
+    else:
+        temp_nama = master_data.get("nama")
+
     update_data = {
         "nik": master_data.get("nik"),
-        "nama_lengkap": master_data.get("nama"),
+        "nama_lengkap": temp_nama,
         "tempat_lahir": master_data.get("tempat_lahir"),
         "tanggal_lahir": master_data.get("tanggal_lahir"),
         "jenis_kelamin": master_data.get("jenis_kelamin"),
@@ -119,6 +125,7 @@ async def update_institution_from_master(institution_id: int, master_data: dict)
         "status_code": "2",
         "status_type": "Manual Match"
     }
+    
     query = update(institution_table).where(institution_table.c.id == institution_id).values(**update_data)
     await database.execute(query)
     

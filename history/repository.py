@@ -6,7 +6,7 @@ from pyspark.sql.functions import col, sum as spark_sum, when, round as spark_ro
 from io import BytesIO
 import pandas as pd
 from upload.model import metadata_table, institution_table 
-from sqlalchemy import select
+from sqlalchemy import select, or_, and_, func
 from util.database import database
 
 
@@ -32,12 +32,39 @@ spark = SparkSession.builder \
 metadata_df = spark.read.jdbc(url=db_url, table="metadata", properties=db_properties).alias("m")
 institution_df = spark.read.jdbc(url=db_url, table="institution", properties=db_properties).alias("i")
 
+
+async def getCompletedMetadata():
+    query_metadata = select(metadata_table).where(
+        or_(
+            metadata_table.c.status_proses == "completed",
+            metadata_table.c.status_proses == "Completed"
+        )
+    )
+
+    return await database.fetch_all(query_metadata)
+
+async def countInstitutionByStatusProses(metadata_id: int, status_proses: str):
+    query_count = select(func.count()).select_from(institution_table).where(
+        (institution_table.c.metadata_id == metadata_id) &
+        (institution_table.c.status_code == status_proses)
+    )
+
+    
+    return await database.fetch_val(query_count)
+
+
+
 def getFilteredHistory(status_code: str):
     # Join institution and metadata tables
     df = institution_df.join(
         metadata_df,
         col("i.metadata_id") == col("m.id"),
         how="inner"
+    )
+
+    # Apply filter on metadata.status_proses
+    df = df.filter(
+        (col("m.status_proses") == "Completed") | (col("m.status_proses") == "completed")
     )
 
     # Perform aggregations
@@ -62,14 +89,13 @@ def getFilteredHistory(status_code: str):
     ).orderBy(col("last_update").desc())
 
     # Convert PySpark DataFrame to JSON-serializable format
-    result_list = result.collect()  # Collect all rows
+    result_list = result.collect()
     
     # Convert to list of dictionaries
-    result_dict = []
-    for row in result_list:
-        result_dict.append(row.asDict())
+    result_dict = [row.asDict() for row in result_list]
     
     return result_dict
+
 
 
 
