@@ -25,7 +25,7 @@ db_properties = {
 # Start Spark
 spark = SparkSession.builder \
     .appName("Filtered Join Count") \
-    .config("spark.jars", "/home/jum/development/synchrono-ai-api/postgresql-42.7.3.jar") \
+    .config("spark.jars", os.getenv("JAR_PATH")) \
     .getOrCreate()
 
 # Load tables with aliases
