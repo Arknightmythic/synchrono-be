@@ -11,13 +11,18 @@ from .repository import (
     update_institution_mark_as_done,
     find_metadata_by_id,
     select_top_ten_grade,
-    update_metadata_mark_as_done
+    update_metadata_mark_as_done,
+    get_all_metadata_dashboard
 )
 from fastapi import HTTPException
 
 
 async def getMetadataHandler():
     res = await get_all_metadata()
+    return successResponse(res)
+
+async def getMetadataDashboardHandler():
+    res = await get_all_metadata_dashboard()
     return successResponse(res)
 
 

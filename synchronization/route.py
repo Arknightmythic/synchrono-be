@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Form, UploadFile, File, HTTPException
 from fastapi.responses import JSONResponse
-from synchronization.handler import getMetadataHandler, getInstitutionDetailHandler, match_institution, markAsDoneHandler, previewHandler
+from synchronization.handler import getMetadataHandler, getInstitutionDetailHandler, match_institution, markAsDoneHandler, previewHandler, getMetadataDashboardHandler
 from pathlib import Path
 import json
 from .dto.match_dto import MatchProcessDTO
@@ -11,6 +11,11 @@ router = APIRouter(prefix="/sync", tags=["Upload"])
 async def getMetaData():
     """Get list of uploaded files with metadata"""
     return await getMetadataHandler()
+
+@router.get("/dashboard")
+async def getMetaData():
+    """Get list of uploaded files with metadata"""
+    return await getMetadataDashboardHandler()
 
 @router.post("/matching")
 async def matchRoute(req: MatchProcessDTO):

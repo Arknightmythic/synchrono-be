@@ -6,6 +6,18 @@ from typing import List, Dict, Any
 
 async def get_all_metadata() -> list:
     """Select metadata records where status_process is filled (not null and not empty)"""
+    query = select(metadata_table).where(
+        and_(
+            metadata_table.c.status_proses != None,
+            metadata_table.c.status_proses != "",
+        )
+    )
+
+    result = await database.fetch_all(query)
+    return result
+
+async def get_all_metadata_dashboard() -> list:
+    """Select metadata records where status_process is filled (not null and not empty)"""
     query = select(metadata_table)
 
     result = await database.fetch_all(query)
@@ -120,7 +132,7 @@ async def update_institution_from_master(institution_id: int, master_data: dict)
         "status_code": "2",
         "status_type": "Manual Match"
     }
-
+    
     query = update(institution_table).where(institution_table.c.id == institution_id).values(**update_data)
     await database.execute(query)
     
