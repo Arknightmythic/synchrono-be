@@ -279,21 +279,50 @@ async def get_pivot_institution_master(metadata_id: int) -> List[Dict[str, Any]]
     """
     query = (
         select(
-            pivot_table,                                    
+            # All columns from pivot_table (no prefix needed as they're the base)
+            pivot_table.c.id.label("pivot_id"),
+            pivot_table.c.institution_id.label("pivot_institution_id"),
+            pivot_table.c.nik.label("pivot_nik"),
+            pivot_table.c.match_score.label("pivot_match_score"),
+            pivot_table.c.is_match.label("pivot_is_match"),
+            pivot_table.c.metadata_id.label("pivot_metadata_id"),
+            pivot_table.c.reason.label("pivot_reason"),
+            
+            # All columns from institution_table with "institution_" prefix
             institution_table.c.id.label("institution_id"),
-            institution_table.c.nama_institusi,
+            institution_table.c.nama_institusi.label("institution_nama_institusi"),
             institution_table.c.nik.label("institution_nik"),
             institution_table.c.nama_lengkap.label("institution_nama_lengkap"),
+            institution_table.c.tempat_lahir.label("institution_tempat_lahir"),
+            institution_table.c.tanggal_lahir.label("institution_tanggal_lahir"),
+            institution_table.c.jenis_kelamin.label("institution_jenis_kelamin"),
+            institution_table.c.nama_ibu.label("institution_nama_ibu"),
+            institution_table.c.status_kematian.label("institution_status_kematian"),
+            institution_table.c.provinsi.label("institution_provinsi"),
+            institution_table.c.kabupaten.label("institution_kabupaten"),
+            institution_table.c.kecamatan.label("institution_kecamatan"),
+            institution_table.c.kelurahan.label("institution_kelurahan"),
+            institution_table.c.match_score.label("institution_match_score"),
+            institution_table.c.status_code.label("institution_status_code"),
+            institution_table.c.status_type.label("institution_status_type"),
+            institution_table.c.inserted_date.label("institution_inserted_date"),
+            institution_table.c.last_update.label("institution_last_update"),
+            institution_table.c.metadata_id.label("institution_metadata_id"),
+            
+            # All columns from master_table with "master_" prefix
+            master_table.c.id.label("master_id"),
+            master_table.c.nama.label("master_nama"),
+            master_table.c.nik.label("master_nik"),
             master_table.c.nama_lengkap.label("master_nama_lengkap"),
-            institution_table.c.tempat_lahir,
-            master_table.c.tempat_lahir.label("master_tmpt_lahir"),
-            institution_table.c.tanggal_lahir,
-            master_table.c.tanggal_lahir.label("master_tgl_lahir"),
-            institution_table.c.nama_ibu,
-            master_table.c.nama_ibu.label("master_nama_ibu"),
-            institution_table.c.jenis_kelamin,
+            master_table.c.tempat_lahir.label("master_tempat_lahir"),
+            master_table.c.tanggal_lahir.label("master_tanggal_lahir"),
             master_table.c.jenis_kelamin.label("master_jenis_kelamin"),
-            institution_table.c.status_kematian,
+            master_table.c.nama_ibu.label("master_nama_ibu"),
+            master_table.c.status_kematian.label("master_status_kematian"),
+            master_table.c.provinsi.label("master_provinsi"),
+            master_table.c.kabupaten.label("master_kabupaten"),
+            master_table.c.kecamatan.label("master_kecamatan"),
+            master_table.c.kelurahan.label("master_kelurahan"),
         )
         .select_from(
             pivot_table.join(
