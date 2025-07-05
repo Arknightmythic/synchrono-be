@@ -139,23 +139,37 @@ def standardize_name(name):
     standardized = re.sub(r'\s+', ' ', str(name).strip().title())
     return standardized if standardized else None
 
+from datetime import datetime
+
 def standardize_date(date_str):
-    """Standardize date to YYYY-MM-DD format"""
-    if date_str is None:
+    """Standardize date or datetime to YYYY-MM-DD format"""
+    if not date_str:
         return None
 
+    date_str = str(date_str).strip()
+
+    # Add both date and datetime formats
     formats = [
-        "%Y-%m-%d", "%d/%m/%Y", "%d %B %Y", "%d %b %Y",
-        "%d-%m-%y", "%d/%m/%y", "%d %m %Y", "%m-%d-%Y", "%d-%b-%Y"
+        "%Y-%m-%d", "%Y-%m-%d %H:%M:%S",
+        "%d/%m/%Y", "%d/%m/%Y %H:%M:%S",
+        "%d %B %Y", "%d %B %Y %H:%M:%S",
+        "%d %b %Y", "%d %b %Y %H:%M:%S",
+        "%d-%m-%y", "%d-%m-%y %H:%M:%S",
+        "%d/%m/%y", "%d/%m/%y %H:%M:%S",
+        "%d %m %Y", "%d %m %Y %H:%M:%S",
+        "%m-%d-%Y", "%m-%d-%Y %H:%M:%S",
+        "%d-%b-%Y", "%d-%b-%Y %H:%M:%S",
+        "%d-%m-%Y", "%d-%m-%Y %H:%M:%S"
     ]
 
     for fmt in formats:
         try:
-            parsed_date = datetime.strptime(str(date_str), fmt)
+            parsed_date = datetime.strptime(date_str, fmt)
             return parsed_date.strftime("%Y-%m-%d")
         except ValueError:
             continue
 
+    print(f"Unmatched date: {date_str}")
     return None
 
 
