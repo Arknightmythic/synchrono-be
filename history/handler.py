@@ -31,23 +31,17 @@ async def getHistoryHandler():
     return successResponse(results)
 
 
-async def downloadDataHandler(req: dict):
-    match_type = req.get("match_type")
-    metadata_id = req.get("metadata_id")
-    file_format = req.get("format", "csv").lower()
-
+async def downloadDataHandler(match_type, metadata_id):
+    
     res = await get_metadata_by_id(metadata_id=metadata_id)
     grade = res['grade']
     
     if not match_type or not metadata_id:
         raise HTTPException(status_code=400, detail="match_type and metadata_id are required")
-    
-    if file_format not in ["csv", "xlsx"]:
-        raise HTTPException(status_code=400, detail="format must be 'csv' or 'xlsx'")
 
     try:
         # Pass the grade to the downloadData function
-        file_data, filename, media_type = downloadData(match_type, metadata_id, file_format, grade)
+        file_data, filename, media_type = downloadData(match_type, metadata_id, "csv", grade)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

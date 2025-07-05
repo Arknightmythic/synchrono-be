@@ -143,18 +143,21 @@ def standardize_date(date_str):
     """Standardize date to YYYY-MM-DD format"""
     if date_str is None:
         return None
-    
-    try:
-        date_formats = ["%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"]
-        for fmt in date_formats:
-            try:
-                parsed_date = datetime.strptime(str(date_str), fmt)
-                return parsed_date.strftime("%Y-%m-%d")
-            except ValueError:
-                continue
-        return None
-    except:
-        return None
+
+    formats = [
+        "%Y-%m-%d", "%d/%m/%Y", "%d %B %Y", "%d %b %Y",
+        "%d-%m-%y", "%d/%m/%y", "%d %m %Y", "%m-%d-%Y", "%d-%b-%Y"
+    ]
+
+    for fmt in formats:
+        try:
+            parsed_date = datetime.strptime(str(date_str), fmt)
+            return parsed_date.strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+
+    return None
+
 
 def grade_data_quality(df):
     """Grade data quality based on the criteria"""
