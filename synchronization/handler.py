@@ -12,7 +12,8 @@ from .repository import (
     find_metadata_by_id,
     select_top_ten_grade,
     update_metadata_mark_as_done,
-    get_all_metadata_dashboard
+    get_all_metadata_dashboard,
+    get_pivot_institution_master
 )
 from fastapi import HTTPException
 
@@ -32,36 +33,36 @@ async def getInstitutionDetailHandler(metadata_id: int):
     """
     try:
         # Get institution data, pivot data, and master data using PySpark
-        institutions = await get_institutions_by_metadata_and_null_status(metadata_id)
-        result = []
+        institutions = await get_pivot_institution_master(metadata_id)
+        # result = []
 
-        for institution in institutions:
-            institution_id = int(institution["id"])
+        # for institution in institutions:
+        #     institution_id = int(institution["id"])
             
-            pivot_rows = await get_pivot_for_similiarity(institution_id)
+        #     pivot_rows = await get_pivot_for_similiarity(institution_id)
 
-            similiarity_data = []
+        #     similiarity_data = []
 
-            for pivot_row in pivot_rows:
-                nik = pivot_row["nik"]
-                reason = pivot_row["reason"]
+        #     for pivot_row in pivot_rows:
+        #         nik = pivot_row["nik"]
+        #         reason = pivot_row["reason"]
 
-                master_data = await find_master_by_nik(nik)
+        #         master_data = await find_master_by_nik(nik)
 
-                if master_data:
-                    # Add reason to master data dict
-                    master_with_reason = dict(master_data)
-                    master_with_reason["reason"] = reason
-                    similiarity_data.append(master_with_reason)
+        #         if master_data:
+        #             # Add reason to master data dict
+        #             master_with_reason = dict(master_data)
+        #             master_with_reason["reason"] = reason
+        #             similiarity_data.append(master_with_reason)
 
-            # Step 4: Combine institution data with similiarity_data
-            institution_dict = dict(institution)
-            institution_dict["similiarity_data"] = similiarity_data
+        #     # Step 4: Combine institution data with similiarity_data
+        #     institution_dict = dict(institution)
+        #     institution_dict["similiarity_data"] = similiarity_data
 
-            result.append(institution_dict)
+        #     result.append(institution_dict)
 
 
-        return successResponse(result)
+        return successResponse(institutions)
     except Exception as e:
         raise Exception(f"Error processing institution detail: {str(e)}")
     

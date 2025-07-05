@@ -272,6 +272,43 @@ async def get_top_institutions_with_pivot(
 
 
 
+async def get_pivot_institution_master(metadata_id: int) -> List[Dict[str, Any]]:
+    """
+    Return every column from `pivot` plus the requested fields from
+    `institution` and `master`, for a single `metadata_id`.
+    """
+    query = (
+        select(
+            pivot_table,                                    
+            institution_table.c.id.label("institution_id"),
+            institution_table.c.nama_institusi,
+            institution_table.c.nik.label("institution_nik"),
+            institution_table.c.nama_lengkap.label("institution_nama_lengkap"),
+            master_table.c.nama_lengkap.label("master_nama_lengkap"),
+            institution_table.c.tempat_lahir,
+            master_table.c.tempat_lahir.label("master_tmpt_lahir"),
+            institution_table.c.tanggal_lahir,
+            master_table.c.tanggal_lahir.label("master_tgl_lahir"),
+            institution_table.c.nama_ibu,
+            master_table.c.nama_ibu.label("master_nama_ibu"),
+            institution_table.c.jenis_kelamin,
+            master_table.c.jenis_kelamin.label("master_jenis_kelamin"),
+            institution_table.c.status_kematian,
+        )
+        .select_from(
+            pivot_table.join(
+                institution_table,
+                cast(pivot_table.c.institution_id, Integer) == institution_table.c.id,
+            ).join(
+                master_table,
+                pivot_table.c.nik == master_table.c.nik,
+            )
+        )
+        .where(pivot_table.c.metadata_id == metadata_id)
+    )
+
+    rows = await database.fetch_all(query)
+    return [dict(row) for row in rows]
 
 
 

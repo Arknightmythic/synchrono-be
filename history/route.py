@@ -11,7 +11,7 @@ async def getHistory():
     """Get list of uploaded files with metadata"""
     return await getHistoryHandler()
 
-@router.post("/")
+@router.get("/")
 async def downloadData(request: Request):
     """Download filtered data as CSV or XLSX"""
     body = await request.json()  
