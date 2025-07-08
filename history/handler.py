@@ -34,6 +34,7 @@ async def getHistoryHandler():
 async def downloadDataHandler(match_type, metadata_id):
     
     res = await get_metadata_by_id(metadata_id=metadata_id)
+    print(res)
     grade = res['grade']
     
     if not match_type or not metadata_id:
@@ -41,7 +42,7 @@ async def downloadDataHandler(match_type, metadata_id):
 
     try:
         # Pass the grade to the downloadData function
-        file_data, filename, media_type = downloadData(match_type, metadata_id, "csv", grade)
+        file_data, filename, media_type = await downloadData(match_type, metadata_id, "csv", grade)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

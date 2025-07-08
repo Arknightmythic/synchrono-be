@@ -99,7 +99,7 @@ def getFilteredHistory(status_code: str):
 
 
 
-def downloadData(match_type: str, metadata_id: str, file_format: str = "csv", grade: str = None):
+async def downloadData(match_type: str, metadata_id: str, file_format: str = "csv", grade: str = None):
     if match_type not in ["match", "unmatch"]:
         raise ValueError("match_type must be 'match' or 'unmatch'")
     
@@ -135,16 +135,18 @@ def downloadData(match_type: str, metadata_id: str, file_format: str = "csv", gr
 
     # Generate file
     buffer = BytesIO()
+
+    metadata = await get_metadata_by_id(metadata_id)
     
     if file_format == "csv":
         pandas_df.to_csv(buffer, index=False, encoding='utf-8')
         media_type = "text/csv"
-        filename = f"{match_type}_data_{metadata_id}.csv"
+        filename = f"{metadata['institution_name']} Data with {match_type} data.csv"
     else:  # xlsx
         with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
             pandas_df.to_excel(writer, index=False, sheet_name='Data')
         media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        filename = f"{match_type}_data_{metadata_id}.xlsx"
+        filename = f"{metadata['institution_name']} Data with {match_type} data.xlsx"
     
     file_data = buffer.getvalue()
     return file_data, filename, media_type
