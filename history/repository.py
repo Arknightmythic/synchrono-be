@@ -28,6 +28,11 @@ db_properties = {
 spark = SparkSession.builder \
     .appName("Filtered Join Count") \
     .config("spark.jars", os.getenv("JAR_PATH")) \
+    .config("spark.driver.memory", "4g") \
+    .config("spark.executor.memory", "4g") \
+    .config("spark.executor.memoryOverhead", "512m") \
+    .config("spark.sql.shuffle.partitions", "200") \
+    .config("spark.driver.maxResultSize", "1g") \
     .getOrCreate()
 
 # Load tables with aliases
