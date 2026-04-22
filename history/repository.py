@@ -10,8 +10,8 @@ from sqlalchemy import select, or_, and_, func, case
 from util.database import database
 from sqlalchemy import cast, Integer
 from sqlalchemy import literal_column
-
-
+import pandas as pd
+from io import BytesIO
 
 # Load .env
 load_dotenv()
@@ -201,64 +201,97 @@ def getFilteredHistory(status_code: str):
 #     file_data = buffer.getvalue()
 #     return file_data, filename, media_type
 
+
+async def get_metadata_by_id(metadata_id: int):
+    query = select(metadata_table).where(metadata_table.c.id == metadata_id)
+    return await database.fetch_one(query)
+
 async def downloadData(match_type: str, metadata_id: str, file_format: str = "csv", grade: str = None):
+    """
+    Download institution data filtered by match_type.
+    Menggunakan SQLAlchemy (bukan Spark) agar selalu baca data terbaru dari DB.
+    """
+
+ 
+    # --- Validasi input ---
     if match_type not in ["match", "unmatch"]:
         raise ValueError("match_type must be 'match' or 'unmatch'")
-    
+ 
     try:
         metadata_id_int = int(metadata_id)
     except (ValueError, TypeError):
         raise ValueError("metadata_id must be a valid integer")
-
-    filtered_df = institution_df.filter(col("metadata_id") == metadata_id_int)
-
-    if not filtered_df.take(1):
-        raise ValueError(f"No data found for metadata_id: {metadata_id}")
-
+ 
+    # --- Tentukan status_code berdasarkan match_type ---
+    # "1" = Auto Match, "2" = Manual Match
+    # "3" = Auto Unmatch, "4" = Manual Unmatch
     if match_type == "match":
-        filtered_df = filtered_df.filter(col("status_code").isin(["1", "2"]))
+        status_codes = ["1", "2"]
     else:
-        filtered_df = filtered_df.filter(col("status_code").isin(["3", "4"]))
-
-    if not filtered_df.take(1):
+        status_codes = ["3", "4"]
+ 
+    # --- Query langsung ke DB (selalu fresh) ---
+    query = (
+        select(institution_table)
+        .where(
+            and_(
+                institution_table.c.metadata_id == metadata_id_int,
+                institution_table.c.status_code.in_(status_codes)
+            )
+        )
+    )
+ 
+    rows = await database.fetch_all(query)
+ 
+    if not rows:
         raise ValueError(f"No {match_type} data found for metadata_id: {metadata_id}")
-
-    metadata = await get_metadata_by_id(metadata_id)
-    grade = (grade or metadata.get("grade") or "").upper()
-
+ 
+    # --- Ambil metadata untuk nama file & grade ---
+    metadata = await get_metadata_by_id(metadata_id_int)
+    if not metadata:
+        raise ValueError(f"Metadata not found for id: {metadata_id}")
+ 
+    resolved_grade = (grade or metadata.get("grade") or "").upper()
+ 
+    # --- Kolom yang ditampilkan per grade ---
     columns_by_grade = {
         "A": ["nik", "nama_lengkap", "tempat_lahir", "tanggal_lahir", "jenis_kelamin", "nama_ibu"],
         "B": ["nik", "nama_lengkap", "tempat_lahir", "tanggal_lahir", "jenis_kelamin", "nama_ibu"],
         "C": ["nama_lengkap", "tempat_lahir", "tanggal_lahir", "jenis_kelamin", "nama_ibu"],
         "D": ["nama_lengkap", "tempat_lahir", "tanggal_lahir", "jenis_kelamin", "nama_ibu"],
-        "E": ["nama_lengkap", "tempat_lahir", "tanggal_lahir", "nama_ibu", "status_kematian", "provinsi", "kabupaten", "kecamatan", "kelurahan"]
+        "E": [
+            "nama_lengkap", "tempat_lahir", "tanggal_lahir", "nama_ibu",
+            "status_kematian", "provinsi", "kabupaten", "kecamatan", "kelurahan"
+        ],
     }
-
-    selected_columns = columns_by_grade.get(grade, filtered_df.columns) 
-    selected_columns = [col_name for col_name in selected_columns if col_name in filtered_df.columns]
-
-    filtered_df = filtered_df.select(*selected_columns)
-
-    pandas_df = filtered_df.toPandas()
-
-    if pandas_df.empty:
-        raise ValueError(f"No {match_type} data found for metadata_id: {metadata_id}")
-
+ 
+    # Kolom yang valid ada di tabel institution
+    all_table_columns = [c.key for c in institution_table.c]
+    desired_columns = columns_by_grade.get(resolved_grade, all_table_columns)
+    valid_columns = [col for col in desired_columns if col in all_table_columns]
+ 
+    # --- Konversi rows ke DataFrame pandas ---
+    data = []
+    for row in rows:
+        row_dict = dict(row._mapping)
+        filtered_row = {col: row_dict.get(col) for col in valid_columns}
+        data.append(filtered_row)
+ 
+    pandas_df = pd.DataFrame(data, columns=valid_columns)
+ 
+    # --- Generate file output ---
     buffer = BytesIO()
-
-    if file_format == "csv":
-        pandas_df.to_csv(buffer, index=False, encoding='utf-8')
-        media_type = "text/csv"
-        filename = f"{metadata['institution_name']}_{match_type}.csv"
-    else:
-        with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-            pandas_df.to_excel(writer, index=False, sheet_name='Data')
+    institution_name = metadata.get("institution_name", "unknown")
+ 
+    if file_format == "xlsx":
+        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+            pandas_df.to_excel(writer, index=False, sheet_name="Data")
         media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        filename = f"{metadata['institution_name']}_{match_type}.xlsx"
-
+        filename = f"{institution_name}_{match_type}.xlsx"
+    else:  # default csv
+        pandas_df.to_csv(buffer, index=False, encoding="utf-8")
+        media_type = "text/csv"
+        filename = f"{institution_name}_{match_type}.csv"
+ 
     file_data = buffer.getvalue()
     return file_data, filename, media_type
-
-async def get_metadata_by_id(metadata_id: int):
-    query = select(metadata_table).where(metadata_table.c.id == metadata_id)
-    return await database.fetch_one(query)

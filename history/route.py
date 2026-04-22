@@ -1,21 +1,22 @@
-from fastapi import APIRouter, Form, UploadFile, File, HTTPException, Request, Query
-from fastapi.responses import JSONResponse
+# history/route.py  (versi fix)
+
+from fastapi import APIRouter, Query
 from history.handler import getHistoryHandler, downloadDataHandler
-from pathlib import Path
-import json
 
 router = APIRouter(prefix="/history", tags=["History"])
 
+
 @router.get("/")
 async def getHistory():
-    """Get list of uploaded files with metadata"""
+    """Get list of completed sync history"""
     return await getHistoryHandler()
+
 
 @router.get("/download")
 async def downloadData(
-    match_type: str = Query(None, description="Type of file to download (csv or xlsx)"),
-    metadata_id: str = Query(None, description="Optional filter for data"),
+    match_type: str = Query(..., description="'match' or 'unmatch'"),
+    metadata_id: str = Query(..., description="ID metadata yang ingin di-download"),
+    file_format: str = Query("csv", description="Format file: 'csv' atau 'xlsx'"),
 ):
-    """Download filtered data as CSV or XLSX"""
-    print(match_type, metadata_id)
-    return await downloadDataHandler(match_type, int(metadata_id))
+    """Download matched/unmatched data as CSV or XLSX"""
+    return await downloadDataHandler(match_type, int(metadata_id), file_format)
